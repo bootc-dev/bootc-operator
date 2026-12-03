@@ -28,6 +28,7 @@ example name; the resource has no namespace.
 | Field under spec | Component | Built-in default |
 | --- | --- | --- |
 | `controller.allowInsecureRegistry` | Controller | `false` |
+| `controller.metrics.tlsSecretRef.name` | Controller | self-signed metrics TLS certificate |
 | `controller.pullSecretNamespaces` | Controller | `[]` (operator namespace only) |
 | `controller.tagResolutionPeriodSeconds` | Controller | `300` (5 minutes) |
 | `daemon.statusPollPeriodSeconds` | Daemon | `300` (5 minutes) |
@@ -45,6 +46,11 @@ local registry. Registry credentials continue to use each pool's
 The daemon normally observes bootc status through filesystem notifications.
 `statusPollPeriodSeconds` controls fallback polling when those notifications
 are unavailable.
+
+To serve metrics with a trusted certificate, set
+`controller.metrics.tlsSecretRef.name` to a TLS Secret in the operator namespace.
+The name is loaded at controller startup; Secret contents rotate without a
+restart. See [Monitoring](monitoring.md#tls-certificate) for setup and scraping.
 
 ## Pull secret namespaces
 

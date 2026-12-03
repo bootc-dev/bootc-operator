@@ -213,7 +213,7 @@ kubectl delete namespace bootc-operator
 ## Regenerating the chart
 
 Most Helm templates are generated from the kustomize manifests. After
-changing CRDs, RBAC rules, deployments, or service accounts under
+changing CRDs, RBAC rules, deployments, Services, or service accounts under
 `config/`, regenerate the chart:
 
 ```bash
@@ -232,3 +232,7 @@ make helm
 | `pullSecretNamespaces` | `[]` | Extra pool pull-secret namespaces; non-empty values configure a CLI fallback and namespaced RBAC |
 | `controller.extraArgs` | `[]` | Extra arguments for the controller |
 | `daemon.extraArgs` | `[]` | Extra arguments for the node daemon |
+
+Metrics Service and RBAC are always installed. Configure a TLS Secret with
+`BootcOperatorConfig`, and create a ServiceMonitor separately; see
+[Monitoring](operations/monitoring.md).
