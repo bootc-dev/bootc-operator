@@ -52,6 +52,27 @@ check() {
 "$HELM" dependency build "$CHART_DIR" >/dev/null
 
 check "$(render)" "" "$NS"
+
+metrics=$(render)
+got=$(echo "$metrics" | "$YQ" -N 'select(.kind == "Service" and (.metadata.name | test("-metrics$"))) |
+    [.spec.ports[0].port, .spec.ports[0].name, .spec.ports[0].targetPort,
+     .metadata.labels."app.kubernetes.io/component", .spec.selector."app.kubernetes.io/component"] | join("/")' | tr -d '\n')
+[ "$got" = '8443/https/metrics/controller/controller' ] || fail "metrics Service: [$got]"
+got=$(echo "$metrics" | "$YQ" -N 'select(.kind == "ClusterRole" and (.metadata.name | test("-metrics-reader$"))) |
+    .rules[0].nonResourceURLs[0] + "/" + .rules[0].verbs[0]' | tr -d '\n')
+[ "$got" = '/metrics/get' ] || fail "metrics-reader: [$got]"
+got=$(echo "$metrics" | "$YQ" -N 'select(.kind == "ServiceMonitor") | .metadata.name' | tr -d '\n')
+[ -z "$got" ] || fail "chart must not include ServiceMonitor: [$got]"
+
+# Keep workload selectors stable across nameOverride changes: Kubernetes rejects
+# selector mutations on existing Deployments and DaemonSets during upgrades.
+overridden=$(render --set nameOverride=custom-bootc)
+got=$(echo "$overridden" | "$YQ" -N 'select(.kind == "Deployment" or .kind == "DaemonSet") |
+    .spec.selector.matchLabels."app.kubernetes.io/name"' | tr -d '\n')
+[ "$got" = 'bootc-operatorbootc-operator' ] || fail "workload selectors changed: [$got]"
+got=$(echo "$overridden" | "$YQ" -N 'select(.kind == "Service" and (.metadata.name | test("-metrics$"))) |
+    .spec.selector."app.kubernetes.io/name"' | tr -d '\n')
+[ "$got" = 'bootc-operator' ] || fail "metrics Service selector changed: [$got]"
 # Duplicates and the release namespace itself must not produce extra RBAC.
 check "$(render --set "pullSecretNamespaces={team-a,$NS,team-b,team-a}")" \
     "--pull-secret-namespaces=$NS,team-a,team-b" "$NS" team-a team-b
