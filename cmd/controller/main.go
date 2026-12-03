@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"os"
@@ -24,6 +25,7 @@ import (
 	bootcv1alpha1 "github.com/bootc-dev/bootc-operator/api/v1alpha1"
 	"github.com/bootc-dev/bootc-operator/internal/config"
 	"github.com/bootc-dev/bootc-operator/internal/controller"
+	"github.com/bootc-dev/bootc-operator/internal/controller/metricstls"
 	"github.com/bootc-dev/bootc-operator/internal/pullsecret"
 	"github.com/bootc-dev/bootc-operator/internal/registry"
 	"github.com/bootc-dev/bootc-operator/internal/version"
@@ -157,6 +159,15 @@ func main() {
 		SecureServing:  true,
 		FilterProvider: filters.WithAuthenticationAndAuthorization,
 	}
+	var certProvider *metricstls.Provider
+	if operatorConfig != nil && operatorConfig.Spec.Controller != nil {
+		if c := operatorConfig.Spec.Controller.Metrics; c != nil && c.TLSSecretRef != nil {
+			certProvider = metricstls.NewProvider(operatorNamespace, c.TLSSecretRef.Name, setupLog)
+			metricsOpts.TLSOpts = append(metricsOpts.TLSOpts, func(cfg *tls.Config) {
+				cfg.GetCertificate = certProvider.GetCertificate
+			})
+		}
+	}
 
 	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
 		Scheme:                 scheme,
@@ -171,6 +182,9 @@ func main() {
 	if err != nil {
 		setupLog.Error(err, "Failed to start manager")
 		os.Exit(1)
+	}
+	if certProvider != nil {
+		certProvider.Reader = mgr.GetCache()
 	}
 
 	if err := pullsecret.IndexPoolPullSecretRef(

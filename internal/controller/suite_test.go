@@ -27,10 +27,11 @@ import (
 )
 
 var (
-	testEnv        *envtest.Environment
-	k8sClient      client.Client
-	testReconciler *BootcNodePoolReconciler
-	testCache      objectLister
+	testEnv         *envtest.Environment
+	k8sClient       client.Client
+	testReconciler  *BootcNodePoolReconciler
+	testCache       objectLister
+	testSecretCache client.Reader
 )
 
 // TODO: TestMain starts envtest and the manager unconditionally, which means
@@ -101,6 +102,7 @@ func TestMain(m *testing.M) {
 	}
 
 	testCache = mgr.GetCache()
+	testSecretCache = mgr.GetCache()
 
 	testReconciler = &BootcNodePoolReconciler{
 		Client:               mgr.GetClient(),
