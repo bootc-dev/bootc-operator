@@ -192,9 +192,30 @@ func NewBootcNode(name, desiredImage string, opts ...BootcNodeOption) *bootcv1al
 // WithBootcNodeBootedDigest sets the booted image digest in the node's status.
 func WithBootcNodeBootedDigest(digest string) BootcNodeOption {
 	return func(node *bootcv1alpha1.BootcNode) {
-		node.Status.Booted = &bootcv1alpha1.ImageInfo{
-			ImageDigest: digest,
+		if node.Status.Booted == nil {
+			node.Status.Booted = &bootcv1alpha1.ImageInfo{}
 		}
+		node.Status.Booted.ImageDigest = digest
+	}
+}
+
+// WithBootcNodeBootedImage sets the booted image pullspec in the node's status.
+func WithBootcNodeBootedImage(image string) BootcNodeOption {
+	return func(node *bootcv1alpha1.BootcNode) {
+		if node.Status.Booted == nil {
+			node.Status.Booted = &bootcv1alpha1.ImageInfo{}
+		}
+		node.Status.Booted.Image = image
+	}
+}
+
+// WithBootcNodeBootedVersion sets the booted image version in the node's status.
+func WithBootcNodeBootedVersion(version string) BootcNodeOption {
+	return func(node *bootcv1alpha1.BootcNode) {
+		if node.Status.Booted == nil {
+			node.Status.Booted = &bootcv1alpha1.ImageInfo{}
+		}
+		node.Status.Booted.Version = version
 	}
 }
 
