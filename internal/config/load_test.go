@@ -182,6 +182,42 @@ func TestValidatePullSecretNamespaces(t *testing.T) {
 	}
 }
 
+func TestValidateMetricsTLSSecretRef(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		refName   string
+		wantError bool
+	}{
+		{name: "valid", refName: "metrics-tls"},
+		{name: "subdomain", refName: "metrics.tls"},
+		{name: "empty", refName: "", wantError: true},
+		{name: "uppercase", refName: "Bad_Name", wantError: true},
+		{name: "empty component", refName: "metrics..tls", wantError: true},
+		{name: "too long", refName: strings.Repeat("a", 254), wantError: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			cfg := &bootcv1alpha1.BootcOperatorConfig{
+				ObjectMeta: metav1.ObjectMeta{Name: "cluster"},
+				Spec: bootcv1alpha1.BootcOperatorConfigSpec{
+					Controller: &bootcv1alpha1.OperatorControllerConfig{
+						Metrics: &bootcv1alpha1.OperatorMetricsConfig{
+							TLSSecretRef: &bootcv1alpha1.LocalSecretReference{Name: tt.refName},
+						},
+					},
+				},
+			}
+			err := validate(cfg)
+			if tt.wantError {
+				g.Expect(err).
+					To(MatchError(ContainSubstring("spec.controller.metrics.tlsSecretRef.name")))
+			} else {
+				g.Expect(err).NotTo(HaveOccurred())
+			}
+		})
+	}
+}
+
 func TestLoadRequestFailures(t *testing.T) {
 	for _, tt := range []struct{ failure, wantError string }{
 		{"timeout", "deadline exceeded"},

@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"os"
@@ -18,10 +19,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	bootcv1alpha1 "github.com/bootc-dev/bootc-operator/api/v1alpha1"
 	"github.com/bootc-dev/bootc-operator/internal/config"
 	"github.com/bootc-dev/bootc-operator/internal/controller"
+	"github.com/bootc-dev/bootc-operator/internal/controller/metricstls"
 	"github.com/bootc-dev/bootc-operator/internal/pullsecret"
 	"github.com/bootc-dev/bootc-operator/internal/registry"
 	"github.com/bootc-dev/bootc-operator/internal/version"
@@ -53,6 +57,7 @@ func main() {
 	var enableLeaderElection bool
 	var showVersion bool
 	var probeAddr string
+	var metricsAddr string
 	var tagResolutionInterval time.Duration
 	var allowInsecureRegistry bool
 	var pullSecretNamespacesFlag string
@@ -61,6 +66,12 @@ func main() {
 		"health-probe-bind-address",
 		":8081",
 		"The address the probe endpoint binds to.",
+	)
+	flag.StringVar(
+		&metricsAddr,
+		"metrics-bind-address",
+		":8443",
+		"The address the metrics endpoint binds to.",
 	)
 	flag.DurationVar(
 		&tagResolutionInterval,
@@ -143,9 +154,25 @@ func main() {
 		config.PullSecretNamespacesFlag,
 	)
 
+	metricsOpts := metricsserver.Options{
+		BindAddress:    metricsAddr,
+		SecureServing:  true,
+		FilterProvider: filters.WithAuthenticationAndAuthorization,
+	}
+	var certProvider *metricstls.Provider
+	if operatorConfig != nil && operatorConfig.Spec.Controller != nil {
+		if c := operatorConfig.Spec.Controller.Metrics; c != nil && c.TLSSecretRef != nil {
+			certProvider = metricstls.NewProvider(operatorNamespace, c.TLSSecretRef.Name, setupLog)
+			metricsOpts.TLSOpts = append(metricsOpts.TLSOpts, func(cfg *tls.Config) {
+				cfg.GetCertificate = certProvider.GetCertificate
+			})
+		}
+	}
+
 	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
 		Scheme:                 scheme,
 		HealthProbeBindAddress: probeAddr,
+		Metrics:                metricsOpts,
 		LeaderElection:         enableLeaderElection,
 		LeaderElectionID:       "bootc-operator.bootc.dev",
 		Cache: cache.Options{
@@ -156,12 +183,20 @@ func main() {
 		setupLog.Error(err, "Failed to start manager")
 		os.Exit(1)
 	}
+	if certProvider != nil {
+		certProvider.Reader = mgr.GetCache()
+	}
 
 	if err := pullsecret.IndexPoolPullSecretRef(
 		context.Background(),
 		mgr.GetFieldIndexer(),
 	); err != nil {
 		setupLog.Error(err, "Failed to index pools by pull secret")
+		os.Exit(1)
+	}
+
+	if err := controller.RegisterMetrics(mgr.GetCache()); err != nil {
+		setupLog.Error(err, "Failed to register metrics collector")
 		os.Exit(1)
 	}
 

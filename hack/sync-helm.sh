@@ -51,6 +51,10 @@ gen_rbac "$CHART_DIR/templates/daemon-clusterrole.yaml" "$CONFIG_DIR/rbac/daemon
     ClusterRole daemon daemon
 gen_rbac "$CHART_DIR/templates/leader-election-role.yaml" "$CONFIG_DIR/rbac/leader_election_role.yaml" \
     Role leader-election controller "{{ .Release.Namespace }}"
+gen_rbac "$CHART_DIR/templates/metrics-auth-role.yaml" "$CONFIG_DIR/rbac/metrics_auth_role.yaml" \
+    ClusterRole metrics-auth controller
+gen_rbac "$CHART_DIR/templates/metrics-reader-role.yaml" "$CONFIG_DIR/rbac/metrics_reader_role.yaml" \
+    ClusterRole metrics-reader controller
 echo "Synced RBAC rules"
 
 # --- Workloads ---
@@ -111,6 +115,20 @@ sed -i '/^          image: {{ include "bootc-operator\.image" \. }}/i\
           {{- end }}' "$CHART_DIR/templates/daemon-daemonset.yaml"
 echo "Synced workloads"
 
+# --- Metrics Service ---
+"$YQ" -I2 '
+    .metadata.name = "HELM_FULLNAME-metrics" |
+    .metadata.namespace = "HELM_NAMESPACE" |
+    del(.metadata.labels) |
+    .metadata.labels.HELM_LABELS_PLACEHOLDER = true |
+    .metadata.labels."app.kubernetes.io/component" = "controller" |
+    ... comments=""
+' "$CONFIG_DIR/manager/metrics_service.yaml" | sed \
+    -e 's/HELM_FULLNAME/{{ include "bootc-operator.fullname" . }}/g' \
+    -e 's/HELM_NAMESPACE/{{ .Release.Namespace }}/g' \
+    -e '/HELM_LABELS_PLACEHOLDER/c\    {{- include "bootc-operator.labels" . | nindent 4 }}' \
+    > "$CHART_DIR/templates/metrics-service.yaml"
+
 # --- Bindings & ServiceAccounts ---
 # helm_sed: shared sed replacements for Helm placeholders.
 helm_sed() {
@@ -148,6 +166,9 @@ gen_binding "$CONFIG_DIR/rbac/daemon_role_binding.yaml" \
 gen_binding "$CONFIG_DIR/rbac/leader_election_role_binding.yaml" \
     "$CHART_DIR/templates/leader-election-rolebinding.yaml" \
     leader-election Role leader-election controller
+gen_binding "$CONFIG_DIR/rbac/metrics_auth_role_binding.yaml" \
+    "$CHART_DIR/templates/metrics-auth-rolebinding.yaml" \
+    metrics-auth ClusterRole metrics-auth controller
 
 # gen_sa SOURCE OUTPUT SA_NAME
 gen_sa() {

@@ -39,6 +39,7 @@ spec:
           args:
             - --leader-elect
             - --health-probe-bind-address=:8081
+            - --metrics-bind-address=:8443
             {{- if .Values.pullSecretNamespaces }}
             - {{ printf "--pull-secret-namespaces=%s" (include "bootc-operator.pullSecretNamespaces" .) | quote }}
             {{- end }}
@@ -56,6 +57,9 @@ spec:
                 fieldRef:
                   fieldPath: metadata.namespace
           ports:
+            - containerPort: 8443
+              name: metrics
+              protocol: TCP
             - containerPort: 8081
               name: health
               protocol: TCP

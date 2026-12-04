@@ -54,6 +54,25 @@ spec:
                       allowInsecureRegistry allows falling back to HTTP when accessing image
                       registries. Enable this only for trusted registries that do not support TLS.
                     type: boolean
+                  metrics:
+                    description: metrics configures the controller metrics endpoint.
+                    properties:
+                      tlsSecretRef:
+                        description: |-
+                          tlsSecretRef selects a TLS Secret in the operator namespace. Its name is
+                          read at startup; certificate renewals are picked up without a restart.
+                          If omitted, the endpoint uses a self-signed certificate.
+                        properties:
+                          name:
+                            description: name is the name of the Secret.
+                            maxLength: 253
+                            minLength: 1
+                            pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                            type: string
+                        required:
+                        - name
+                        type: object
+                    type: object
                   pullSecretNamespaces:
                     description: |-
                       pullSecretNamespaces lists extra namespaces whose Secrets may be referenced
