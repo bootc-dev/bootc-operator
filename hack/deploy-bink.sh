@@ -6,6 +6,17 @@ set -euo pipefail
 : "${KUBECTL:=kubectl}"
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
+cert_dir=$(mktemp -d)
+trap 'rm -rf -- "$cert_dir"' EXIT
+GOTOOLCHAIN=auto go run ./hack/metrics-cert -dir "$cert_dir"
+"$KUBECTL" --kubeconfig "$KUBECONFIG" -n bootc-operator create secret generic \
+    bootc-operator-metrics-tls --type=kubernetes.io/tls \
+    --from-file="tls.crt=$cert_dir/tls.crt" \
+    --from-file="tls.key=$cert_dir/tls.key" \
+    --from-file="ca.crt=$cert_dir/ca.crt" \
+    --dry-run=client -o yaml | \
+    "$KUBECTL" --kubeconfig "$KUBECONFIG" apply -f -
+
 "$KUBECTL" --kubeconfig "$KUBECONFIG" wait --for=condition=Established \
     crd/bootcoperatorconfigs.node.bootc.dev --timeout=1m
 "$KUBECTL" --kubeconfig "$KUBECONFIG" apply -f config/bink/operator-config.yaml

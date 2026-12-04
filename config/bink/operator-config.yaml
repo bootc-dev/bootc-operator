@@ -6,3 +6,6 @@ spec:
   controller:
     allowInsecureRegistry: true
     tagResolutionPeriodSeconds: 10
+    metrics:
+      tlsSecretRef:
+        name: bootc-operator-metrics-tls
