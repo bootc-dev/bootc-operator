@@ -104,6 +104,16 @@ func validate(cfg *bootcv1alpha1.BootcOperatorConfig) error {
 		)
 	}
 	if c := cfg.Spec.Controller; c != nil {
+		if c.Metrics != nil && c.Metrics.TLSSecretRef != nil {
+			name := c.Metrics.TLSSecretRef.Name
+			if errs := validation.IsDNS1123Subdomain(name); len(errs) > 0 {
+				return fmt.Errorf(
+					"BootcOperatorConfig/%s spec.controller.metrics.tlsSecretRef.name: %s",
+					cfg.Name,
+					strings.Join(errs, "; "),
+				)
+			}
+		}
 		seen := make(map[string]bool, len(c.PullSecretNamespaces))
 		for i, namespace := range c.PullSecretNamespaces {
 			field := fmt.Sprintf(

@@ -14,6 +14,10 @@ const (
 
 // OperatorControllerConfig configures the operator controller at startup.
 type OperatorControllerConfig struct {
+	// metrics configures the controller metrics endpoint.
+	// +optional
+	Metrics *OperatorMetricsConfig `json:"metrics,omitempty"`
+
 	// allowInsecureRegistry allows falling back to HTTP when accessing image
 	// registries. Enable this only for trusted registries that do not support TLS.
 	// +optional
@@ -34,6 +38,24 @@ type OperatorControllerConfig struct {
 	// +kubebuilder:validation:items:MaxLength=63
 	// +kubebuilder:validation:items:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`
 	PullSecretNamespaces []string `json:"pullSecretNamespaces,omitzero"`
+}
+
+// OperatorMetricsConfig configures the authenticated HTTPS metrics endpoint.
+type OperatorMetricsConfig struct {
+	// tlsSecretRef selects a TLS Secret in the operator namespace. Its name is
+	// read at startup; certificate renewals are picked up without a restart.
+	// If omitted, the endpoint uses a self-signed certificate.
+	// +optional
+	TLSSecretRef *LocalSecretReference `json:"tlsSecretRef,omitempty"`
+}
+
+// LocalSecretReference identifies a Secret in the operator namespace.
+type LocalSecretReference struct {
+	// name is the name of the Secret.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	Name string `json:"name"`
 }
 
 // OperatorDaemonConfig configures each node daemon at startup.

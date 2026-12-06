@@ -25,6 +25,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -47,6 +48,10 @@ type Env struct {
 	// Client is a controller-runtime client with the bootc CRD scheme
 	// registered.
 	Client client.Client
+
+	// Clientset is a typed client-go client, for subresources such as
+	// pod logs that the controller-runtime client does not expose.
+	Clientset kubernetes.Interface
 
 	// testID is the sanitized test name, used as the value for
 	// LabelE2ETest on nodes and in pool selectors.
@@ -106,7 +111,7 @@ func New(t *testing.T) *Env {
 		t.Fatal("KUBECONFIG must be set")
 	}
 
-	k8sClient := buildClient(t, kubeconfigPath)
+	k8sClient, clientset := buildClients(t, kubeconfigPath)
 
 	providerName := ProviderName()
 
@@ -161,6 +166,7 @@ func New(t *testing.T) *Env {
 
 	env := &Env{
 		Client:              k8sClient,
+		Clientset:           clientset,
 		testID:              sanitizeTestName(t.Name()),
 		providerName:        providerName,
 		provider:            provider,
@@ -528,9 +534,12 @@ func sanitizeTestName(name string) string {
 
 var registerSchemes sync.Once
 
-// buildClient creates a controller-runtime client from the kubeconfig
-// with the bootc CRD scheme registered.
-func buildClient(t *testing.T, kubeconfigPath string) client.Client {
+// buildClients creates a controller-runtime client, with the bootc CRD
+// scheme registered, and a client-go clientset from the kubeconfig.
+func buildClients(
+	t *testing.T,
+	kubeconfigPath string,
+) (client.Client, kubernetes.Interface) {
 	t.Helper()
 
 	registerSchemes.Do(func() {
@@ -552,7 +561,12 @@ func buildClient(t *testing.T, kubeconfigPath string) client.Client {
 		t.Fatalf("creating controller-runtime client: %v", err)
 	}
 
-	return c
+	cs, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		t.Fatalf("creating clientset: %v", err)
+	}
+
+	return c, cs
 }
 
 // waitForNodeReady polls until the named node has condition Ready=True.
