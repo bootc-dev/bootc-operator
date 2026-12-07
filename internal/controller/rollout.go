@@ -931,7 +931,7 @@ const (
 	// nodeStateStaging means the daemon is pulling/staging the image.
 	nodeStateStaging
 
-	// nodeStateStaged means the image is staged and locked, awaiting a
+	// nodeStateStaged means the image is staged, awaiting a
 	// reboot slot.
 	nodeStateStaged
 
