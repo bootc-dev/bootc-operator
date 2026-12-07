@@ -24,6 +24,11 @@ const (
 	testNodeName           = "test-node"
 	testBootcVersion       = "1.8.0"
 	testBootcVersionOutput = "bootc " + testBootcVersion + "\n"
+
+	// Minimal `bootc switch --help` outputs for the feature probe.
+	testSwitchHelpBase = "Options:\n      --apply\n      --soft-reboot <X>\n"
+	testSwitchHelpAll  = testSwitchHelpBase +
+		"      --download-only\n      --from-downloaded\n"
 )
 
 var (
@@ -81,7 +86,7 @@ func TestMain(m *testing.M) {
 	testHostRoot = filepath.Join(tmpDir, "host")
 	testPullSecretDir = filepath.Join(tmpDir, "pull-secrets")
 
-	fake := &fakeExecutor{version: testBootcVersionOutput}
+	fake := &fakeExecutor{version: testBootcVersionOutput, switchHelp: testSwitchHelpAll}
 	testReconciler = &BootcNodeReconciler{
 		Client:        mgr.GetClient(),
 		Scheme:        mgr.GetScheme(),
@@ -144,7 +149,7 @@ func newTestEnv(t *testing.T) *fakeExecutor {
 		}
 	}
 
-	fake := &fakeExecutor{version: testBootcVersionOutput}
+	fake := &fakeExecutor{version: testBootcVersionOutput, switchHelp: testSwitchHelpAll}
 	testReconciler.Executor = fake
 	testReconciler.rebootIssued = false
 	testReconciler.inflight.reset()

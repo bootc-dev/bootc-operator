@@ -12,6 +12,7 @@ import (
 
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
+	"github.com/bootc-dev/bootc-operator/internal/bootc"
 	testutil "github.com/bootc-dev/bootc-operator/test/util"
 )
 
@@ -317,5 +318,61 @@ func TestWatcherGetVersionRecovers(t *testing.T) {
 	}
 	if got != testBootcVersion {
 		t.Fatalf("GetVersion() = %q, want %q", got, testBootcVersion)
+	}
+}
+
+func TestWatcherGetFeatures(t *testing.T) {
+	tests := []struct {
+		name      string
+		output    string
+		execErr   error
+		want      bootc.Features
+		wantErr   bool
+		wantCalls int
+	}{
+		{
+			name:      "success is cached",
+			output:    testSwitchHelpAll,
+			want:      bootc.Features{DownloadOnly: true, SoftReboot: true},
+			wantCalls: 1,
+		},
+		{
+			name:      "missing flags are cached",
+			output:    "Options:\n      --apply\n",
+			want:      bootc.Features{},
+			wantCalls: 1,
+		},
+		{
+			name:      "parse failure is retried",
+			output:    "garbage",
+			wantErr:   true,
+			wantCalls: 2,
+		},
+		{
+			name:      "exec failure is retried",
+			execErr:   errors.New("nsenter failed"),
+			wantErr:   true,
+			wantCalls: 2,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeExecutor{switchHelp: tt.output, switchHelpErr: tt.execErr}
+			w := &StatusWatcher{Executor: f}
+
+			for range 2 {
+				got, err := w.GetFeatures(context.Background())
+				if tt.wantErr != (err != nil) {
+					t.Fatalf("GetFeatures() error = %v, wantErr %v", err, tt.wantErr)
+				}
+				if got != tt.want {
+					t.Fatalf("GetFeatures() = %+v, want %+v", got, tt.want)
+				}
+			}
+			if f.switchHelpCalls != tt.wantCalls {
+				t.Fatalf("SwitchHelp() calls = %d, want %d", f.switchHelpCalls, tt.wantCalls)
+			}
+		})
 	}
 }

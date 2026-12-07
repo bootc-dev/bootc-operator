@@ -75,6 +75,10 @@ func TestReconcilePopulatesStatus(t *testing.T) {
 		return got.Status, err
 	}).Should(And(
 		HaveField("BootcVersion", testBootcVersion),
+		HaveField("BootcFeatures", ConsistOf(
+			bootcv1alpha1.BootcFeatureDownloadOnly,
+			bootcv1alpha1.BootcFeatureSoftReboot,
+		)),
 		HaveField("Booted", And(
 			Not(BeNil()),
 			HaveField("Image", testutil.ImageTaggedRef),
@@ -135,6 +139,110 @@ func TestReconcileBootcVersionErrorNotDegraded(t *testing.T) {
 			HaveField("Type", bootcv1alpha1.NodeDegraded),
 			HaveField("Status", metav1.ConditionFalse),
 		))),
+	))
+}
+
+func TestReconcileBootcFeatures(t *testing.T) {
+	tests := []struct {
+		name string
+		help string
+		want []bootcv1alpha1.BootcFeature
+	}{
+		{name: "none", help: "Options:\n      --apply\n", want: nil},
+		{
+			name: "soft reboot only",
+			help: testSwitchHelpBase,
+			want: []bootcv1alpha1.BootcFeature{bootcv1alpha1.BootcFeatureSoftReboot},
+		},
+		{
+			name: "download only",
+			help: "Options:\n      --apply\n      --download-only\n      --from-downloaded\n",
+			want: []bootcv1alpha1.BootcFeature{bootcv1alpha1.BootcFeatureDownloadOnly},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			g.SetDefaultEventuallyTimeout(pollTimeout)
+			g.SetDefaultEventuallyPollingInterval(pollInterval)
+			ctx := context.Background()
+
+			fake := newTestEnv(t)
+			fake.status = newBootcStatus(testutil.DigestA)
+			fake.switchHelp = tt.help
+
+			bn := testutil.NewBootcNode(testNodeName, testutil.ImageDigestRefA)
+			g.Expect(k8sClient.Create(ctx, bn)).To(Succeed())
+			t.Cleanup(func() {
+				_ = k8sClient.Delete(ctx, bn)
+			})
+
+			g.Eventually(func() (bootcv1alpha1.BootcNodeStatus, error) {
+				var got bootcv1alpha1.BootcNode
+				err := k8sClient.Get(ctx, client.ObjectKeyFromObject(bn), &got)
+				return got.Status, err
+			}).Should(And(
+				HaveField("ObservedGeneration", BeNumerically(">", 0)),
+				HaveField("BootcFeatures", Equal(tt.want)),
+			))
+		})
+	}
+}
+
+func TestReconcileBootcFeaturesProbeError(t *testing.T) {
+	g := NewWithT(t)
+	g.SetDefaultEventuallyTimeout(pollTimeout)
+	g.SetDefaultEventuallyPollingInterval(pollInterval)
+	ctx := context.Background()
+
+	fake := newTestEnv(t)
+	fake.status = newBootcStatus(testutil.DigestA)
+	fake.switchHelpErr = errors.New("nsenter failed")
+
+	// The desired image differs from the booted one, so the daemon would
+	// stage it if the probe had worked.
+	bn := testutil.NewBootcNode(testNodeName, testutil.ImageDigestRefB)
+	g.Expect(k8sClient.Create(ctx, bn)).To(Succeed())
+	t.Cleanup(func() {
+		_ = k8sClient.Delete(ctx, bn)
+	})
+
+	g.Eventually(func() ([]metav1.Condition, error) {
+		var got bootcv1alpha1.BootcNode
+		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(bn), &got)
+		return got.Status.Conditions, err
+	}).Should(ContainElement(And(
+		HaveField("Type", bootcv1alpha1.NodeDegraded),
+		HaveField("Status", metav1.ConditionTrue),
+		HaveField("Reason", bootcv1alpha1.NodeReasonError),
+		HaveField("Message", ContainSubstring("detecting bootc features: nsenter failed")),
+	)))
+	g.Consistently(fake.getStageImg, time.Second).
+		Should(BeEmpty(), "must not stage without features")
+
+	// A previously reported value survives failed probes, e.g. after a
+	// daemon restart.
+	var got bootcv1alpha1.BootcNode
+	g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(bn), &got)).To(Succeed())
+	orig := got.DeepCopy()
+	got.Status.BootcFeatures = []bootcv1alpha1.BootcFeature{bootcv1alpha1.BootcFeatureSoftReboot}
+	g.Expect(k8sClient.Status().Patch(ctx, &got, client.MergeFrom(orig))).To(Succeed())
+
+	// Trigger another reconcile with a spec change.
+	g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(bn), &got)).To(Succeed())
+	gen := got.Generation
+	orig = got.DeepCopy()
+	got.Spec.RebootPolicy = bootcv1alpha1.RebootPolicyRebootOnly
+	g.Expect(k8sClient.Patch(ctx, &got, client.MergeFrom(orig))).To(Succeed())
+
+	g.Eventually(func() (bootcv1alpha1.BootcNodeStatus, error) {
+		var cur bootcv1alpha1.BootcNode
+		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(bn), &cur)
+		return cur.Status, err
+	}).Should(And(
+		HaveField("ObservedGeneration", BeNumerically(">", gen)),
+		HaveField("BootcFeatures", ConsistOf(bootcv1alpha1.BootcFeatureSoftReboot)),
 	))
 }
 

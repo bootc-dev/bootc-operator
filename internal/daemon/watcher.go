@@ -44,6 +44,33 @@ type StatusWatcher struct {
 	versionDone bool
 	version     string
 	versionErr  error
+
+	featuresMu   sync.Mutex
+	featuresDone bool
+	features     bootc.Features
+}
+
+// GetFeatures returns the optional bootc features of the host. Like the
+// version, the result only changes across a (soft) reboot, so the first
+// successful probe is cached. Failures, including unparseable output, are
+// not cached and the probe is retried on the next call.
+func (w *StatusWatcher) GetFeatures(ctx context.Context) (bootc.Features, error) {
+	w.featuresMu.Lock()
+	defer w.featuresMu.Unlock()
+	if w.featuresDone {
+		return w.features, nil
+	}
+	data, err := w.Executor.SwitchHelp(ctx)
+	if err != nil {
+		return bootc.Features{}, err
+	}
+	features, err := bootc.ParseFeatures(data)
+	if err != nil {
+		return bootc.Features{}, err
+	}
+	w.features = features
+	w.featuresDone = true
+	return features, nil
 }
 
 // GetVersion returns the host bootc version. The bootc binary lives in

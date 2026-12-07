@@ -385,7 +385,26 @@ func (r *BootcNodeReconciler) populateBootcFields(
 		bn.Status.BootcVersion = version
 	}
 
+	// Unlike the version, the features decide what the daemon may do, so
+	// failing to probe them is an error. The last reported value is kept.
+	features, err := r.StatusWatcher.GetFeatures(ctx)
+	if err != nil {
+		return fmt.Errorf("detecting bootc features: %w", err)
+	}
+	bn.Status.BootcFeatures = convertFeatures(features)
+
 	return nil
+}
+
+func convertFeatures(f bootc.Features) []bootcv1alpha1.BootcFeature {
+	var out []bootcv1alpha1.BootcFeature
+	if f.DownloadOnly {
+		out = append(out, bootcv1alpha1.BootcFeatureDownloadOnly)
+	}
+	if f.SoftReboot {
+		out = append(out, bootcv1alpha1.BootcFeatureSoftReboot)
+	}
+	return out
 }
 
 // updateAction represents the next step the daemon should take for an
