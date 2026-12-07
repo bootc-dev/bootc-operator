@@ -15,6 +15,10 @@ import (
 	bootcv1alpha1 "github.com/bootc-dev/bootc-operator/api/v1alpha1"
 )
 
+// NodeRebootTimeout is how long to wait for a node to reboot into a new image
+// and report Idle with the new Booted entry.
+const NodeRebootTimeout = 8 * time.Minute
+
 // WaitForNodeIdle polls a BootcNode until it reaches Idle state with
 // Booted not nil. Extra matchers are ANDed with the base assertions,
 // allowing callers to add checks like ImageDigest or Image.
