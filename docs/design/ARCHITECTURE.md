@@ -53,7 +53,7 @@ Two binaries: a **controller** (Deployment) and a **daemon** (DaemonSet).
 │  │  Watches: its own BootcNode (single object)      │    │
 │  │                                                  │    │
 │  │  On spec change:                                 │    │
-│  │    if desiredImage != booted → stage (locked)    │    │
+│  │    if desiredImage != booted → stage             │    │
 │  │    if desiredImageState == Booted → reboot       │    │
 │  │                                                  │    │
 │  │  On bootc status change:                         │    │
@@ -137,6 +137,7 @@ Pool conditions and their reasons:
 | UpToDate  | False  | Paused            | Updates pending but pool is paused                  |
 | Degraded  | True   | NodeConflict      | Node selector overlaps with another pool            |
 | Degraded  | True   | NodeDegraded      | At least one node has errors or isn't converging    |
+| Degraded  | True   | SoftRebootUnsupported | `AllowSoftReboot` pool has nodes whose bootc cannot soft reboot; no new reboot slots |
 | Degraded  | True   | RolloutHalted     | 2+ unhealthy nodes in reboot slots; rollout stopped |
 | Degraded  | True   | InvalidSpec       | Pool spec contains invalid values                   |
 | Degraded  | False  | Healthy           | No issues                                           |
@@ -230,7 +231,7 @@ spec (from the controller) and local bootc status.
 ```
             desiredImage != booted
   Idle ────────────────────────────► Staging
-  (True)                             (bootc switch --download-only)
+  (True)                             (bootc switch)
     ▲                                    │
     │                               ok ──┴── error
     │                               │        │
@@ -242,13 +243,16 @@ spec (from the controller) and local bootc status.
     │                               │
     │                               ▼
     │                           Rebooting
-    │                           (bootc switch --from-downloaded --apply)
+    │                           (systemctl reboot, or soft reboot*)
     │                               │
     │                   ... node reboots ...
     │                   daemon restarts
     │                   reads bootc status
     └───────────────────────────────┘
 ```
+
+\* Soft reboot needs `rebootPolicy: AllowSoftReboot` and the `SoftReboot`
+bootc feature, see [Optional bootc features](#optional-bootc-features).
 
 The daemon sets `Idle=True` when `desiredImage == booted` (or on startup
 if they match). It sets `Idle=False` with the appropriate reason when an
@@ -477,19 +481,18 @@ Transition details:
 
 - **Idle → Staging**: The daemon detects that `spec.desiredImage` no longer
   matches the booted image. It then sets `Idle=False reason=Staging`, and runs
-  `bootc switch --download-only <desiredImage>` to stage the image in locked
-  mode (the staged image will not be applied on an unexpected reboot).
+  `bootc switch <desiredImage>` to stage the image. The staged image is not
+  locked: an unplanned reboot applies it (see
+  [Unplanned reboots while Staged](#unplanned-reboots-while-staged)).
 
-- **Staging → Staged**: The daemon finishes `bootc switch --download-only`
-  successfully and sets `Idle=False reason=Staged`. The staged image is locked
-  and safe from unexpected reboots. If `desiredImage` changed during staging,
+- **Staging → Staged**: The daemon finishes `bootc switch` successfully and
+  sets `Idle=False reason=Staged`. If `desiredImage` changed during staging,
   the mismatch is caught in the Staged state (see Staged → Staging below).
 
 - **Staged → Staging** (re-stage): If `staged.imageDigest != desiredImage`
   (because `desiredImage` changed while staging or while waiting for a
   reboot slot), the daemon goes back to Staging. It sets `Idle=False
-  reason=Staging` and re-runs `bootc switch --download-only` with the new
-  `desiredImage`.
+  reason=Staging` and re-runs `bootc switch` with the new `desiredImage`.
 
 - **Staged → Rebooting**: The controller assigns the node a reboot
   slot if one is available. It sets the `bootc.dev/in-reboot-slot`
@@ -502,10 +505,11 @@ Transition details:
   successful drain, the controller sets
   `BootcNode.spec.desiredImageState = Booted`. The daemon detects this
   and verifies `staged.imageDigest == desiredImage` before proceeding.
-  If they match, it sets `Idle=False reason=Rebooting` and runs
-  `bootc switch --from-downloaded --apply` to unlock the staged image
-  and reboot into it. If they don't match (race with a `desiredImage`
-  update), the daemon goes back to Staging instead.
+  If they match, it sets `Idle=False reason=Rebooting` and reboots into the
+  staged image: `systemctl reboot`, or `bootc switch --from-downloaded --apply
+  --soft-reboot=auto` for a soft reboot (see
+  [Optional bootc features](#optional-bootc-features)). If they don't match
+  (race with a `desiredImage` update), the daemon goes back to Staging instead.
 
 - **Rebooting → Idle**: The node reboots into the new image. The daemon
   pod restarts, reads `bootc status --json`, and sets `Idle=True`. The
@@ -591,10 +595,54 @@ mount namespace.
 | Operator action | bootc invocation | Notes |
 |----------------|-----------------|-------|
 | Read status | `bootc status --json --format-version=1` | Parse Host struct |
-| Stage update | `bootc switch --download-only <image>` | Stages but locks -- won't apply on unexpected reboot ([pending upstream](https://github.com/bootc-dev/bootc/issues/2137)) |
-| Apply + reboot | `bootc switch --from-downloaded --apply` | Unlocks staged update and reboots |
-| Apply + soft reboot | `bootc switch --from-downloaded --apply --soft-reboot=auto` | Unlocks and does userspace-only restart when possible |
+| Detect features | `bootc switch --help` | Once per daemon lifetime, see [Optional bootc features](#optional-bootc-features) |
+| Stage update | `bootc switch <image>` | Stages unlocked -- an unplanned reboot applies it. Locked staging with `--download-only` is not implemented yet ([pending upstream](https://github.com/bootc-dev/bootc/issues/2137)) |
+| Reboot | `systemctl reboot` | Applies the staged deployment |
+| Apply + soft reboot | `bootc switch --from-downloaded --apply --soft-reboot=auto` | Userspace-only restart when possible. Needs `SoftReboot` |
 | React to changes | fsnotify on `/proc/1/root/ostree/bootc` | See below |
+
+### Optional bootc features
+
+Nodes run different bootc versions (e.g. EKS ships an older one than the
+bink CI image). Rather than compare versions, which misses distro backports,
+the daemon probes `bootc switch --help` once per daemon lifetime (bootc only
+changes across a reboot, which restarts the daemon) and reports the result in
+`BootcNode.status.bootcFeatures`:
+
+- `DownloadOnly`: `--download-only` and `--from-downloaded` exist (bootc
+  1.16.10+). The daemon does not stage locked yet; today this feature is only
+  a prerequisite of `SoftReboot`.
+- `SoftReboot`: `--soft-reboot` plus `DownloadOnly`. Enables `AllowSoftReboot`.
+  The dependency on `DownloadOnly` works around
+  [bootc#2741](https://github.com/bootc-dev/bootc/issues/2741): bootc ignores
+  `--soft-reboot` unless the update is applied with `--from-downloaded`.
+
+A failed probe is not cached: the node is `Degraded`, does not stage, and keeps
+its last reported features until the next reconcile succeeds.
+
+For `AllowSoftReboot` pools, the daemon reboots with `bootc switch
+--from-downloaded --apply --soft-reboot=auto` when the node reports both
+`SoftReboot` and `DownloadOnly`. Otherwise it runs `systemctl reboot`. If soft
+reboot is requested but unsupported, the daemon falls back to a full reboot as
+a backstop.
+
+The controller acts on the reported features per pool:
+
+- An `AllowSoftReboot` pool with any node lacking `SoftReboot` gets no new
+  reboot slots and is `Degraded` with reason `SoftRebootUnsupported`. The
+  operator never silently changes the user's reboot strategy: switch the pool
+  to `RebootOnly` or upgrade bootc. Nodes already holding a slot finish.
+- Only nodes that have reported (`observedGeneration > 0`) and are not
+  `Degraded` count; the others cannot stage or get a slot anyway.
+
+#### Unplanned reboots while Staged
+
+Staging is not locked, so an unplanned reboot while a node waits in `Staged`
+applies the update, bypassing the reboot slot, drain and `maxUnavailable`.
+Locked staging (`bootc switch --download-only`, then `--from-downloaded
+--apply` to reboot) would make bootc discard the staged deployment instead, so
+the node comes back on the old image and re-stages. It is planned but not
+implemented yet.
 
 ### Detecting bootc status changes
 
