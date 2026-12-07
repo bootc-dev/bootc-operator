@@ -27,8 +27,9 @@ const (
 	// NodeReasonStaging means the daemon is pulling/staging an image.
 	NodeReasonStaging string = "Staging"
 
-	// NodeReasonStaged means the image is staged and locked, awaiting
-	// desiredImageState: Booted to proceed with reboot.
+	// NodeReasonStaged means the image is staged, awaiting
+	// desiredImageState: Booted to proceed with reboot. The staged
+	// deployment is not locked: an unplanned reboot applies it.
 	NodeReasonStaged string = "Staged"
 
 	// NodeReasonRebooting means a reboot is in progress.
