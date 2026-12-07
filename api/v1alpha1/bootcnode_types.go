@@ -61,6 +61,22 @@ const (
 	DesiredImageStateBooted DesiredImageState = "Booted"
 )
 
+// BootcFeature is an optional bootc capability the daemon detected on the
+// host.
+// +kubebuilder:validation:Enum=DownloadOnly;SoftReboot
+type BootcFeature string
+
+const (
+	// BootcFeatureDownloadOnly means bootc can stage an update locked
+	// (switch --download-only) and apply it later (switch
+	// --from-downloaded).
+	BootcFeatureDownloadOnly BootcFeature = "DownloadOnly"
+
+	// BootcFeatureSoftReboot means bootc can apply a downloaded update
+	// with a soft reboot.
+	BootcFeatureSoftReboot BootcFeature = "SoftReboot"
+)
+
 // ImageInfo describes an OS image in a boot slot. Used for the booted,
 // staged, and rollback entries. Fields are populated from bootc status;
 // not all fields are present for every slot.
@@ -146,6 +162,16 @@ type BootcNodeStatus struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=256
 	BootcVersion string `json:"bootcVersion,omitempty"`
+
+	// bootcFeatures lists the optional bootc features detected on the
+	// host. Unsupported features are omitted, so an empty list means
+	// either that the host supports none of them or that the daemon has
+	// not detected them yet. Readers that must tell these apart should
+	// also check status.observedGeneration and the Degraded condition.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=2
+	BootcFeatures []BootcFeature `json:"bootcFeatures,omitempty"`
 
 	// booted describes the currently booted OS image.
 	// +optional
