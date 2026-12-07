@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sync"
 	"time"
 
@@ -172,6 +173,19 @@ type reconcileResult struct {
 	softReboot  bool
 }
 
+func hasFeature(bn *bootcv1alpha1.BootcNode, f bootcv1alpha1.BootcFeature) bool {
+	return slices.Contains(bn.Status.BootcFeatures, f)
+}
+
+// canSoftReboot reports whether the host can soft reboot into the staged
+// update. It also requires DownloadOnly: the soft reboot is only honored when
+// the update is applied with --from-downloaded, bootc ignores --soft-reboot
+// otherwise (https://github.com/bootc-dev/bootc/issues/2741).
+func canSoftReboot(bn *bootcv1alpha1.BootcNode) bool {
+	return hasFeature(bn, bootcv1alpha1.BootcFeatureSoftReboot) &&
+		hasFeature(bn, bootcv1alpha1.BootcFeatureDownloadOnly)
+}
+
 // reconcileBootcNode defines the result of the reconcile of the bootc nodes. It returns the results for the reconcile,
 // the degraded message and eventual errors. We distinguish the degraded message from a reconcile error since we want to
 // implement an exponential back-off if the staging failed.
@@ -256,7 +270,13 @@ func (r *BootcNodeReconciler) reconcileBootcNode(
 	case actionReboot:
 		reason = bootcv1alpha1.NodeReasonRebooting
 		res.needsReboot = true
-		res.softReboot = bn.Spec.RebootPolicy == bootcv1alpha1.RebootPolicyAllowSoftReboot
+		if bn.Spec.RebootPolicy == bootcv1alpha1.RebootPolicyAllowSoftReboot {
+			if canSoftReboot(bn) {
+				res.softReboot = true
+			} else {
+				log.Info("Soft reboot requested but unsupported by bootc, doing a full reboot")
+			}
+		}
 
 	case actionAwaitBooted:
 		reason = bootcv1alpha1.NodeReasonStaged
