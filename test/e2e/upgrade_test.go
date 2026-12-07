@@ -128,7 +128,7 @@ func TestOperatorUpgrade(t *testing.T) {
 
 	t.Logf("Patched pool to update image %s", updateRef)
 
-	testutil.WaitForNodeIdle(t, g, ctx, env.Client, nodeName, 5*time.Minute,
+	testutil.WaitForNodeIdle(t, g, ctx, env.Client, nodeName, testutil.NodeRebootTimeout,
 		HaveField("Booted", imageMatchesDigest(env.NodeImageUpdateDigest())),
 	)
 

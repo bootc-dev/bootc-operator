@@ -203,7 +203,7 @@ func TestUpdateReboot(t *testing.T) {
 
 	// Phase 4: Wait for Idle with the update digest — proves the full
 	// update lifecycle completed (staging, reboot, boot into new image).
-	testutil.WaitForNodeIdle(t, g, ctx, env.Client, nodeName, 8*time.Minute,
+	testutil.WaitForNodeIdle(t, g, ctx, env.Client, nodeName, testutil.NodeRebootTimeout,
 		HaveField("Booted", imageMatchesDigest(env.NodeImageUpdateDigest())),
 	)
 
@@ -241,7 +241,7 @@ func TestUpdateReboot(t *testing.T) {
 	t.Logf("Patched pool to rollback to original image %s", originalRef)
 
 	// Phase 8: Wait for Idle with the original digest — proves rollback succeeded.
-	testutil.WaitForNodeIdle(t, g, ctx, env.Client, nodeName, 8*time.Minute,
+	testutil.WaitForNodeIdle(t, g, ctx, env.Client, nodeName, testutil.NodeRebootTimeout,
 		HaveField("Booted", imageMatchesDigest(env.NodeImageDigest())),
 	)
 
@@ -330,7 +330,7 @@ func TestTagResolution(t *testing.T) {
 		)))
 
 	// Wait for node to reach Idle with the update image.
-	testutil.WaitForNodeIdle(t, g, ctx, env.Client, nodeName, 8*time.Minute,
+	testutil.WaitForNodeIdle(t, g, ctx, env.Client, nodeName, testutil.NodeRebootTimeout,
 		HaveField("Booted", HaveField("ImageDigest", Equal(env.NodeImageUpdateDigest()))),
 	)
 
@@ -427,7 +427,7 @@ func TestMidRolloutImageChange(t *testing.T) {
 	// Reboots are serialized: wait for the node already rebooting first so
 	// the other node's timeout does not include waiting for its reboot slot.
 	for _, nodeName := range []string{rebootingNode, otherNode} {
-		testutil.WaitForNodeIdle(t, g, ctx, env.Client, nodeName, 8*time.Minute,
+		testutil.WaitForNodeIdle(t, g, ctx, env.Client, nodeName, testutil.NodeRebootTimeout,
 			HaveField("Booted", HaveField("ImageDigest", Equal(env.NodeImageUpdate2Digest()))),
 		)
 	}
@@ -612,7 +612,7 @@ func TestPauseResume(t *testing.T) {
 
 	// Phase 5: Wait for node to complete the update — proves the full
 	// update lifecycle completed after resume (reboot, boot into new image).
-	testutil.WaitForNodeIdle(t, g, ctx, env.Client, nodeName, 8*time.Minute,
+	testutil.WaitForNodeIdle(t, g, ctx, env.Client, nodeName, testutil.NodeRebootTimeout,
 		HaveField("Booted", imageMatchesDigest(env.NodeImageUpdateDigest())),
 	)
 
@@ -760,7 +760,7 @@ func TestSoftReboot(t *testing.T) {
 		var bn bootcv1alpha1.BootcNode
 		err := env.Client.Get(ctx, client.ObjectKey{Name: nodeName}, &bn)
 		return bn.Status, err
-	}).WithTimeout(5*time.Minute).Should(And(
+	}).WithTimeout(testutil.NodeRebootTimeout).Should(And(
 		HaveField("Booted", And(
 			Not(BeNil()),
 			HaveField("ImageDigest", env.NodeImageUpdateDigest()),
@@ -938,7 +938,7 @@ func TestControllerRecovery(t *testing.T) {
 	scaleController(t, env, ctx, 1)
 	t.Logf("Controller restored; waiting for the interrupted rollout to finish")
 
-	testutil.WaitForNodeIdle(t, g, ctx, env.Client, nodeName, 5*time.Minute,
+	testutil.WaitForNodeIdle(t, g, ctx, env.Client, nodeName, testutil.NodeRebootTimeout,
 		HaveField("Booted", imageMatchesDigest(env.NodeImageUpdateDigest())),
 	)
 
@@ -1125,7 +1125,7 @@ func TestDaemonRecovery(t *testing.T) {
 	g.Expect(env.Client.Patch(ctx, unpaused, client.MergeFrom(pool))).To(Succeed())
 	*pool = *unpaused
 
-	testutil.WaitForNodeIdle(t, g, ctx, env.Client, nodeName, 8*time.Minute,
+	testutil.WaitForNodeIdle(t, g, ctx, env.Client, nodeName, testutil.NodeRebootTimeout,
 		HaveField("Booted", imageMatchesDigest(env.NodeImageUpdateDigest())),
 	)
 	g.Eventually(fetchPoolStatus(ctx, env.Client, pool)).
@@ -1270,7 +1270,7 @@ func TestOperatorRestartResilience(t *testing.T) {
 
 	t.Logf("Patched pool to update image %s after operator restart", updateRef)
 
-	testutil.WaitForNodeIdle(t, g, ctx, env.Client, nodeName, 8*time.Minute,
+	testutil.WaitForNodeIdle(t, g, ctx, env.Client, nodeName, testutil.NodeRebootTimeout,
 		HaveField("Booted", imageMatchesDigest(env.NodeImageUpdateDigest())),
 	)
 	g.Eventually(fetchPoolStatus(ctx, env.Client, pool)).
