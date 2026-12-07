@@ -42,6 +42,13 @@ const (
 	// affected nodes and their issues.
 	PoolNodeDegraded string = "NodeDegraded"
 
+	// PoolSoftRebootUnsupported means the pool's rebootPolicy is
+	// AllowSoftReboot but one or more nodes run a bootc that cannot
+	// soft reboot (see BootcNode status.bootcFeatures). No new reboot
+	// slots are assigned until the policy is changed or bootc is upgraded.
+	// The condition message identifies the affected nodes.
+	PoolSoftRebootUnsupported string = "SoftRebootUnsupported"
+
 	// PoolRolloutHalted means the controller stopped assigning new
 	// reboot slots because 2 or more nodes in reboot slots are
 	// unhealthy (Degraded or not Ready).
@@ -74,7 +81,11 @@ const (
 
 	// RebootPolicyAllowSoftReboot performs a userspace-only restart
 	// when the update supports it, falling back to a full reboot
-	// otherwise.
+	// otherwise. It requires the SoftReboot bootc feature on every
+	// node of the pool (see BootcNode status.bootcFeatures): while a
+	// node lacks it, the pool is Degraded with reason
+	// SoftRebootUnsupported and no new nodes start updating. Use
+	// RebootOnly or upgrade bootc on those nodes.
 	RebootPolicyAllowSoftReboot RebootPolicy = "AllowSoftReboot"
 )
 
@@ -125,6 +136,11 @@ type DisruptionSpec struct {
 	// "RebootOnly" always performs a full node reboot.
 	// "AllowSoftReboot" performs a userspace-only restart when the
 	// update supports it, falling back to a full reboot otherwise.
+	// "AllowSoftReboot" requires bootc support for soft reboot on every
+	// node of the pool (see BootcNode status.bootcFeatures). Otherwise
+	// no new reboot slots are assigned and the pool is Degraded with
+	// reason SoftRebootUnsupported until the policy is changed or bootc
+	// is upgraded.
 	// Defaults to "RebootOnly".
 	// +optional
 	// +kubebuilder:default=RebootOnly
