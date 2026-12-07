@@ -562,3 +562,66 @@ func TestCancelInflightStage(t *testing.T) {
 		return fake.getStageImg()
 	}).Should(Equal(testutil.ImageDigestRefC))
 }
+
+func TestRebootMethod(t *testing.T) {
+	tests := []struct {
+		name        string
+		help        string
+		policy      bootcv1alpha1.RebootPolicy
+		wantApplied bool
+	}{
+		{
+			name:   "reboot only",
+			help:   testSwitchHelpAll,
+			policy: bootcv1alpha1.RebootPolicyRebootOnly,
+		},
+		{
+			name:        "soft reboot",
+			help:        testSwitchHelpAll,
+			policy:      bootcv1alpha1.RebootPolicyAllowSoftReboot,
+			wantApplied: true,
+		},
+		{
+			name:   "soft reboot without download only falls back to full reboot",
+			help:   testSwitchHelpBase,
+			policy: bootcv1alpha1.RebootPolicyAllowSoftReboot,
+		},
+		{
+			name:   "unsupported soft reboot falls back to full reboot",
+			help:   "Options:\n      --apply\n",
+			policy: bootcv1alpha1.RebootPolicyAllowSoftReboot,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			g.SetDefaultEventuallyTimeout(pollTimeout)
+			g.SetDefaultEventuallyPollingInterval(pollInterval)
+			ctx := context.Background()
+
+			fake := newTestEnv(t)
+			fake.status = newBootcStatus(testutil.DigestA)
+			fake.status.Status.Staged = newBootEntry(testutil.ImageDigestRefB, testutil.DigestB)
+			fake.switchHelp = tt.help
+
+			bn := testutil.NewBootcNode(
+				testNodeName,
+				testutil.ImageDigestRefB,
+				testutil.WithBootcNodeDesiredImageState(bootcv1alpha1.DesiredImageStateBooted),
+				testutil.WithBootcNodeRebootPolicy(tt.policy),
+			)
+			g.Expect(k8sClient.Create(ctx, bn)).To(Succeed())
+			t.Cleanup(func() {
+				_ = k8sClient.Delete(ctx, bn)
+			})
+
+			g.Eventually(func() bool {
+				return fake.getApplied() || fake.getRebooted()
+			}).Should(BeTrue())
+			g.Expect(fake.getApplied()).To(Equal(tt.wantApplied))
+			g.Expect(fake.getRebooted()).To(Equal(!tt.wantApplied))
+			g.Expect(fake.getAppliedSoft()).To(Equal(tt.wantApplied))
+		})
+	}
+}
