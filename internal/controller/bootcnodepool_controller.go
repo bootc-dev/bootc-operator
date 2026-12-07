@@ -459,6 +459,7 @@ func (r *BootcNodePoolReconciler) Reconcile(
 	// are managed by their own checks above and must not be cleared here.
 	clearPoolDegradedReason(&pool, bootcv1alpha1.PoolNodeConflict)
 	clearPoolDegradedReason(&pool, bootcv1alpha1.PoolNodeDegraded)
+	clearPoolDegradedReason(&pool, bootcv1alpha1.PoolSoftRebootUnsupported)
 	clearPoolDegradedReason(&pool, bootcv1alpha1.PoolRolloutHalted)
 	clearPoolDegradedReason(&pool, bootcv1alpha1.PoolInvalidSpec)
 
@@ -1316,13 +1317,14 @@ func (r *BootcNodePoolReconciler) removeOsNotReadyTaintAndAnnotation(
 // don't coexist with the others in practice, but are included for
 // completeness.
 var poolDegradedPrecedence = map[string]int{
-	bootcv1alpha1.PoolHealthy:            0,
-	bootcv1alpha1.PoolNodeDegraded:       1,
-	bootcv1alpha1.PoolSecretError:        2,
-	bootcv1alpha1.PoolNodeConflict:       3,
-	bootcv1alpha1.PoolRolloutHalted:      4,
-	bootcv1alpha1.PoolInvalidSpec:        5,
-	bootcv1alpha1.PoolTagResolutionError: 6,
+	bootcv1alpha1.PoolHealthy:               0,
+	bootcv1alpha1.PoolNodeDegraded:          1,
+	bootcv1alpha1.PoolSoftRebootUnsupported: 2,
+	bootcv1alpha1.PoolSecretError:           3,
+	bootcv1alpha1.PoolNodeConflict:          4,
+	bootcv1alpha1.PoolRolloutHalted:         5,
+	bootcv1alpha1.PoolInvalidSpec:           6,
+	bootcv1alpha1.PoolTagResolutionError:    7,
 }
 
 // setPoolDegraded sets the Degraded condition on the pool, but only if the new
