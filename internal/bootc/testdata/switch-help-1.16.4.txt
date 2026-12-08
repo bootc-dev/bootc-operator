@@ -1,0 +1,35 @@
+Target a new container image reference to boot
+
+Usage: bootc switch [OPTIONS] <TARGET>
+
+Arguments:
+  <TARGET>
+          Target image to use for the next boot
+
+Options:
+      --quiet
+          Don't display progress
+
+      --apply
+          Restart or reboot into the new target image
+
+      --soft-reboot <SOFT_REBOOT>
+          Configure soft reboot behavior
+
+          Possible values:
+          - required: Require a soft reboot; fail if not possible
+          - auto:     Automatically use soft reboot if possible, falling back to a regular reboot
+
+      --transport <TRANSPORT>
+          The transport; e.g. registry, oci, oci-archive, docker-daemon, containers-storage.  Defaults to `registry`
+
+          [default: registry]
+
+      --enforce-container-sigpolicy
+          This is the inverse of the previous `--target-no-signature-verification` (which is now a no-op)
+
+      --retain
+          Retain reference to currently booted image
+
+  -h, --help
+          Print help (see a summary with '-h')

@@ -107,6 +107,24 @@ func (r *BootcNodePoolReconciler) driveRollout(
 			fmt.Sprintf("Degraded nodes: %s", strings.Join(names, ", ")))
 	}
 
+	// AllowSoftReboot needs every node to support it. Rather than silently
+	// downgrading the user's strategy, hold back new slots and say why.
+	// DownloadOnly is required as well because bootc ignores --soft-reboot
+	// unless the update is applied with --from-downloaded
+	// (https://github.com/bootc-dev/bootc/issues/2741).
+	softRebootBlocked := false
+	if effectiveRebootPolicy(pool) == bootcv1alpha1.RebootPolicyAllowSoftReboot {
+		if lacking := nodesLackingFeature(
+			ownedBootcNodes,
+			bootcv1alpha1.BootcFeatureSoftReboot,
+			bootcv1alpha1.BootcFeatureDownloadOnly,
+		); len(lacking) > 0 {
+			softRebootBlocked = true
+			setPoolDegraded(pool, bootcv1alpha1.PoolSoftRebootUnsupported,
+				fmt.Sprintf(softRebootUnsupportedMsg, strings.Join(lacking, ", ")))
+		}
+	}
+
 	// Free reboot slots for nodes that have successfully rebooted into
 	// the desired image. This runs before computing available slots so
 	// that freed capacity is immediately usable for new candidates.
@@ -153,6 +171,12 @@ func (r *BootcNodePoolReconciler) driveRollout(
 	}
 
 	availableSlots := max(0, maxUnavail-rs.occupiedSlots)
+	if softRebootBlocked {
+		// Nodes that already hold a slot still finish; the daemon falls
+		// back to a full reboot for those that cannot soft reboot.
+		log.V(1).Info("Not assigning new reboot slots: soft reboot unsupported on some nodes")
+		availableSlots = 0
+	}
 	slotted, unslotted := partitionSlottedNodes(rs.staged)
 
 	log.V(1).Info("Rollout state",
@@ -931,7 +955,7 @@ const (
 	// nodeStateStaging means the daemon is pulling/staging the image.
 	nodeStateStaging
 
-	// nodeStateStaged means the image is staged and locked, awaiting a
+	// nodeStateStaged means the image is staged, awaiting a
 	// reboot slot.
 	nodeStateStaged
 

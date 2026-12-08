@@ -22,6 +22,10 @@ type fakeExecutor struct {
 	versionErr   error
 	versionCalls int
 
+	switchHelp      string
+	switchHelpErr   error
+	switchHelpCalls int
+
 	stageErr  error
 	stageImg  string
 	stageHook func()
@@ -52,6 +56,16 @@ func (f *fakeExecutor) Version(_ context.Context) ([]byte, error) {
 		return nil, f.versionErr
 	}
 	return []byte(f.version), nil
+}
+
+func (f *fakeExecutor) SwitchHelp(_ context.Context) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.switchHelpCalls++
+	if f.switchHelpErr != nil {
+		return nil, f.switchHelpErr
+	}
+	return []byte(f.switchHelp), nil
 }
 
 func (f *fakeExecutor) Stage(_ context.Context, image string) error {

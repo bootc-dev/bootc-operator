@@ -56,6 +56,14 @@ A node that is temporarily deferred does not consume a slot, so another
 eligible staged node can continue. Nodes that already hold a slot continue to
 be reconciled regardless of the remaining capacity.
 
+### Reboot policy
+
+`spec.disruption.rebootPolicy` is `RebootOnly` by default. `AllowSoftReboot`
+uses a userspace-only restart when the update allows it, but requires a bootc
+that supports it on every node of the pool. If a node lacks it, the pool is
+`Degraded` with reason `SoftRebootUnsupported` and no new nodes start their
+reboot. Switch the pool to `RebootOnly` or upgrade bootc on those nodes.
+
 ## Monitoring a rollout
 
 The `BootcNodePool` status shows the overall rollout progress:

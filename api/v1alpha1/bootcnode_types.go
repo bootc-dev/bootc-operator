@@ -27,8 +27,9 @@ const (
 	// NodeReasonStaging means the daemon is pulling/staging an image.
 	NodeReasonStaging string = "Staging"
 
-	// NodeReasonStaged means the image is staged and locked, awaiting
-	// desiredImageState: Booted to proceed with reboot.
+	// NodeReasonStaged means the image is staged, awaiting
+	// desiredImageState: Booted to proceed with reboot. The staged
+	// deployment is not locked: an unplanned reboot applies it.
 	NodeReasonStaged string = "Staged"
 
 	// NodeReasonRebooting means a reboot is in progress.
@@ -58,6 +59,22 @@ const (
 	// DesiredImageStateBooted means the daemon should apply the staged
 	// image and reboot into it.
 	DesiredImageStateBooted DesiredImageState = "Booted"
+)
+
+// BootcFeature is an optional bootc capability the daemon detected on the
+// host.
+// +kubebuilder:validation:Enum=DownloadOnly;SoftReboot
+type BootcFeature string
+
+const (
+	// BootcFeatureDownloadOnly means bootc can stage an update locked
+	// (switch --download-only) and apply it later (switch
+	// --from-downloaded).
+	BootcFeatureDownloadOnly BootcFeature = "DownloadOnly"
+
+	// BootcFeatureSoftReboot means bootc can apply a downloaded update
+	// with a soft reboot.
+	BootcFeatureSoftReboot BootcFeature = "SoftReboot"
 )
 
 // ImageInfo describes an OS image in a boot slot. Used for the booted,
@@ -145,6 +162,16 @@ type BootcNodeStatus struct {
 	// +optional
 	// +kubebuilder:validation:MaxLength=256
 	BootcVersion string `json:"bootcVersion,omitempty"`
+
+	// bootcFeatures lists the optional bootc features detected on the
+	// host. Unsupported features are omitted, so an empty list means
+	// either that the host supports none of them or that the daemon has
+	// not detected them yet. Readers that must tell these apart should
+	// also check status.observedGeneration and the Degraded condition.
+	// +optional
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=2
+	BootcFeatures []BootcFeature `json:"bootcFeatures,omitempty"`
 
 	// booted describes the currently booted OS image.
 	// +optional

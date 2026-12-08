@@ -67,6 +67,11 @@ spec:
                       "RebootOnly" always performs a full node reboot.
                       "AllowSoftReboot" performs a userspace-only restart when the
                       update supports it, falling back to a full reboot otherwise.
+                      "AllowSoftReboot" requires bootc support for soft reboot on every
+                      node of the pool (see BootcNode status.bootcFeatures). Otherwise
+                      no new reboot slots are assigned and the pool is Degraded with
+                      reason SoftRebootUnsupported until the policy is changed or bootc
+                      is upgraded.
                       Defaults to "RebootOnly".
                     enum:
                     - RebootOnly
