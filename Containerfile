@@ -1,4 +1,4 @@
-ARG GO_BUILDER_IMAGE=quay.io/hummingbird/go:1.27.4-builder
+ARG GO_BUILDER_IMAGE=quay.io/hummingbird/go:1.27.5-builder
 ARG CORE_RUNTIME_IMAGE=quay.io/hummingbird/core-runtime:2.43
 
 
