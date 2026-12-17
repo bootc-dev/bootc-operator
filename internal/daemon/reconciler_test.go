@@ -976,3 +976,52 @@ func TestStageOpCancelAndReset(t *testing.T) {
 		})
 	}
 }
+
+func TestQueuedRollbackWithBootedDesiredImage(t *testing.T) {
+	tests := []struct {
+		name         string
+		queued       bool
+		wantRollback int
+	}{
+		{name: "queued rollback is cancelled", queued: true, wantRollback: 1},
+		{name: "nothing queued"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			g.SetDefaultEventuallyTimeout(pollTimeout)
+			g.SetDefaultEventuallyPollingInterval(pollInterval)
+			ctx := context.Background()
+
+			fake := newTestEnv(t)
+			fake.status = newBootcStatus(testutil.DigestA)
+			fake.status.Status.Rollback = newBootEntry(testutil.ImageDigestRefB, testutil.DigestB)
+			fake.status.Status.RollbackQueued = tt.queued
+
+			bn := testutil.NewBootcNode(testNodeName, testutil.ImageDigestRefA)
+			g.Expect(k8sClient.Create(ctx, bn)).To(Succeed())
+			t.Cleanup(func() {
+				_ = k8sClient.Delete(ctx, bn)
+			})
+
+			g.Eventually(func() (bootcv1alpha1.BootcNodeStatus, error) {
+				var got bootcv1alpha1.BootcNode
+				err := k8sClient.Get(ctx, client.ObjectKeyFromObject(bn), &got)
+				return got.Status, err
+			}).Should(And(
+				HaveField("ObservedGeneration", BeNumerically(">", 0)),
+				HaveField("Conditions", ContainElement(And(
+					HaveField("Type", bootcv1alpha1.NodeIdle),
+					HaveField("Status", metav1.ConditionTrue),
+				))),
+			))
+			if tt.wantRollback > 0 {
+				g.Eventually(fake.getRollbackCalls).Should(Equal(tt.wantRollback))
+			}
+			// Cancelling must happen once: bootc rollback toggles.
+			g.Consistently(fake.getRollbackCalls, quietPeriod).Should(Equal(tt.wantRollback))
+			g.Expect(fake.getRebooted()).To(BeFalse())
+		})
+	}
+}

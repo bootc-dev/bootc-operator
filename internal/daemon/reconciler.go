@@ -310,6 +310,26 @@ func (r *BootcNodeReconciler) rollbackAndReboot(ctx context.Context, softReboot 
 	return nil
 }
 
+// cancelQueuedRollback undoes a queued rollback. bootc rollback toggles, so
+// the queued state is read fresh from the host first: the status cache may
+// still show a rollback that is already cancelled.
+func (r *BootcNodeReconciler) cancelQueuedRollback(ctx context.Context) error {
+	log := logf.FromContext(ctx).WithValues("node", r.NodeName)
+
+	status, _, err := r.StatusWatcher.refresh(ctx)
+	if err != nil {
+		return fmt.Errorf("getting bootc status: %w", err)
+	}
+	if !status.Status.RollbackQueued {
+		return nil
+	}
+	log.Info("Cancelling queued rollback, the booted image is the desired image")
+	if err := r.Executor.Rollback(ctx); err != nil {
+		return fmt.Errorf("cancelling queued rollback: %w", err)
+	}
+	return nil
+}
+
 // reconcileBootcNode defines the result of the reconcile of the bootc nodes. It returns the results for the reconcile,
 // the degraded message and eventual errors. We distinguish the degraded message from a reconcile error since we want to
 // implement an exponential back-off if the staging failed.
@@ -319,7 +339,8 @@ func (r *BootcNodeReconciler) reconcileBootcNode(
 ) (reconcileResult, error) {
 	log := logf.FromContext(ctx).WithValues("node", r.NodeName)
 
-	if err := r.populateBootcFields(ctx, bn); err != nil {
+	status, err := r.populateBootcFields(ctx, bn)
+	if err != nil {
 		degradedErr := fmt.Errorf("populating bootc fields: %w", err)
 		return reconcileResult{degradedMsg: degradedErr.Error()}, degradedErr
 	}
@@ -348,6 +369,14 @@ func (r *BootcNodeReconciler) reconcileBootcNode(
 	// Reset the stage backoff to start from a clean state.
 	if image.InfoMatchesDigest(bn.Status.Booted, digested.Digest().String()) {
 		r.inflight.reset()
+		// Idle means the next boot is the desired image too. A queued
+		// rollback, e.g. left by an interrupted rollback whose target was
+		// reverted, would boot the rollback entry instead.
+		if status.Status.RollbackQueued {
+			if err := r.cancelQueuedRollback(ctx); err != nil {
+				return reconcileResult{degradedMsg: err.Error()}, err
+			}
+		}
 		return reconcileResult{}, nil
 	}
 
@@ -537,10 +566,10 @@ func (s *stageOp) run(
 func (r *BootcNodeReconciler) populateBootcFields(
 	ctx context.Context,
 	bn *bootcv1alpha1.BootcNode,
-) error {
+) (*bootc.Status, error) {
 	status, err := r.StatusWatcher.GetStatus(ctx)
 	if err != nil {
-		return fmt.Errorf("getting bootc status: %w", err)
+		return nil, fmt.Errorf("getting bootc status: %w", err)
 	}
 
 	bn.Status.Booted = convertBootEntry(status.Status.Booted)
@@ -560,11 +589,11 @@ func (r *BootcNodeReconciler) populateBootcFields(
 	// failing to probe them is an error. The last reported value is kept.
 	features, err := r.StatusWatcher.GetFeatures(ctx)
 	if err != nil {
-		return fmt.Errorf("detecting bootc features: %w", err)
+		return nil, fmt.Errorf("detecting bootc features: %w", err)
 	}
 	bn.Status.BootcFeatures = convertFeatures(features, status.Status.Booted)
 
-	return nil
+	return status, nil
 }
 
 // convertFeatures builds the reported feature list. Unlike the others,
