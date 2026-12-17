@@ -788,6 +788,21 @@ func TestSoftReboot(t *testing.T) {
 		err := env.Client.Get(ctx, client.ObjectKey{Name: nodeName}, &node)
 		return node.Spec.Unschedulable, err
 	}).WithTimeout(3*time.Minute).Should(BeFalse(), "expected node to be schedulable after update")
+
+	// Roll back to the original image, which is now the rollback entry. The
+	// rollback with the default Rollback policy must soft reboot too.
+	modified = pool.DeepCopy()
+	modified.Spec.Image.Ref = env.NodeImageDigestedPullSpec()
+	g.Expect(env.Client.Patch(ctx, modified, client.MergeFrom(pool))).To(Succeed())
+	*pool = *modified
+
+	testutil.WaitForNodeIdle(t, g, ctx, env.Client, nodeName, testutil.NodeRebootTimeout,
+		HaveField("Booted", imageMatchesDigest(env.NodeImageDigest())),
+	)
+	t.Logf("Node %q rolled back to the original image", nodeName)
+
+	g.Expect(readBootID(t, ctx, env, nodeName)).To(Equal(bootIDBefore),
+		"boot ID should be preserved after a soft reboot rollback")
 }
 
 // TestPullSecretAuth provisions a worker node, creates a

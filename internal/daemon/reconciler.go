@@ -149,7 +149,11 @@ func (r *BootcNodeReconciler) Reconcile(
 
 	// Reboot after the status patch so the Rebooting condition is persisted before the node goes down.
 	if res.needsReboot {
-		if res.softReboot {
+		if res.rollback {
+			if err := r.rollbackAndReboot(ctx, res.softReboot); err != nil {
+				return ctrl.Result{}, err
+			}
+		} else if res.softReboot {
 			log.Info("Applying update with soft reboot")
 			if err := r.Executor.ApplyUpdate(ctx, true); err != nil {
 				return ctrl.Result{}, fmt.Errorf("apply with soft reboot: %w", err)
@@ -171,6 +175,9 @@ type reconcileResult struct {
 	degradedMsg string
 	needsReboot bool
 	softReboot  bool
+	// rollback means the reboot boots the rollback entry: run
+	// bootc rollback first, then do a full reboot.
+	rollback bool
 }
 
 func hasFeature(bn *bootcv1alpha1.BootcNode, f bootcv1alpha1.BootcFeature) bool {
@@ -184,6 +191,123 @@ func hasFeature(bn *bootcv1alpha1.BootcNode, f bootcv1alpha1.BootcFeature) bool 
 func canSoftReboot(bn *bootcv1alpha1.BootcNode) bool {
 	return hasFeature(bn, bootcv1alpha1.BootcFeatureSoftReboot) &&
 		hasFeature(bn, bootcv1alpha1.BootcFeatureDownloadOnly)
+}
+
+// effectiveDeployedImagePolicy returns the node's policy, treating an empty
+// value (BootcNode written by a controller that predates the field) as
+// Rollback.
+func effectiveDeployedImagePolicy(
+	bn *bootcv1alpha1.BootcNode,
+) bootcv1alpha1.DeployedImagePolicyStrategy {
+	if bn.Spec.DeployedImagePolicy == "" {
+		return bootcv1alpha1.DeployedImagePolicyStrategyRollback
+	}
+	return bn.Spec.DeployedImagePolicy
+}
+
+// targetsRollbackEntry reports whether the desired digest is the node's
+// rollback entry and not also staged. A staged target always goes through the
+// normal reboot flow.
+func targetsRollbackEntry(bn *bootcv1alpha1.BootcNode, digest string) bool {
+	return image.InfoMatchesDigest(bn.Status.Rollback, digest) &&
+		!image.InfoMatchesDigest(bn.Status.Staged, digest)
+}
+
+// reconcileRollbackEntry handles a desired image that is still deployed as
+// the rollback entry, according to the deployed image policy. handled is
+// false when the normal flow (bootc switch) must run instead.
+func (r *BootcNodeReconciler) reconcileRollbackEntry(
+	ctx context.Context,
+	bn *bootcv1alpha1.BootcNode,
+) (res reconcileResult, handled bool) {
+	log := logf.FromContext(ctx).WithValues("node", r.NodeName)
+
+	switch effectiveDeployedImagePolicy(bn) {
+	case bootcv1alpha1.DeployedImagePolicyStrategyRedeploy:
+		if hasFeature(bn, bootcv1alpha1.BootcFeatureRedeployDeployedImage) {
+			return reconcileResult{}, false
+		}
+		// Never run bootc switch: it fails on this backend. The controller
+		// reports the pool as RedeployUnsupported.
+		r.inflight.cancelAndReset(log)
+		return reconcileResult{degradedMsg: fmt.Sprintf(
+			"deployedImagePolicy is %s but bootc on this node cannot switch to the "+
+				"deployed image %s",
+			bootcv1alpha1.DeployedImagePolicyStrategyRedeploy,
+			bn.Spec.DesiredImage,
+		)}, true
+
+	default:
+		// Nothing to pull, and a stage in flight for another image or a
+		// stale stage error must not delay or block the rollback.
+		r.inflight.cancelAndReset(log)
+		cond := metav1.Condition{
+			Type:               bootcv1alpha1.NodeIdle,
+			Status:             metav1.ConditionFalse,
+			Reason:             bootcv1alpha1.NodeReasonStaged,
+			Message:            "Rolling back to the previous deployment",
+			ObservedGeneration: bn.Generation,
+		}
+		if bn.Spec.DesiredImageState == bootcv1alpha1.DesiredImageStateBooted {
+			cond.Reason = bootcv1alpha1.NodeReasonRebooting
+			res.needsReboot = true
+			res.rollback = true
+			// bootc rollback --soft-reboot has no --from-downloaded
+			// limitation (see canSoftReboot), SoftReboot is enough.
+			if bn.Spec.RebootPolicy == bootcv1alpha1.RebootPolicyAllowSoftReboot {
+				if hasFeature(bn, bootcv1alpha1.BootcFeatureSoftReboot) {
+					res.softReboot = true
+				} else {
+					log.Info("Soft reboot requested but unsupported by bootc, doing a full reboot")
+				}
+			}
+		} else {
+			log.Info("Rollback entry is the desired image", "image", bn.Spec.DesiredImage)
+		}
+		apimeta.SetStatusCondition(&bn.Status.Conditions, cond)
+		return res, true
+	}
+}
+
+// rollbackAndReboot boots the rollback entry, with a soft reboot if softReboot
+// is set. bootc rollback toggles, so it is not run when a rollback is already
+// queued, e.g. if the daemon crashed after running it but before rebooting:
+// the queued rollback is then booted with a full reboot, as applying it would
+// need bootc rollback again. The queued state is read fresh from the host
+// rather than from the status cache, which may lag behind.
+func (r *BootcNodeReconciler) rollbackAndReboot(ctx context.Context, softReboot bool) error {
+	log := logf.FromContext(ctx).WithValues("node", r.NodeName)
+
+	// A cancelled stage may still be shutting down. Wait for it so it
+	// does not race with bootc rollback on the sysroot.
+	r.inflight.waitIdle()
+
+	status, _, err := r.StatusWatcher.refresh(ctx)
+	if err != nil {
+		return fmt.Errorf("getting bootc status: %w", err)
+	}
+
+	switch {
+	case status.Status.RollbackQueued:
+		log.Info("Rollback already queued, skipping bootc rollback and doing a full reboot")
+	case softReboot:
+		log.Info("Rolling back to the previous deployment with soft reboot")
+		if err := r.Executor.RollbackAndSoftReboot(ctx); err != nil {
+			return fmt.Errorf("rollback with soft reboot: %w", err)
+		}
+		return nil
+	default:
+		log.Info("Rolling back to the previous deployment")
+		if err := r.Executor.Rollback(ctx); err != nil {
+			return fmt.Errorf("rollback: %w", err)
+		}
+	}
+
+	log.Info("Starting reboot")
+	if err := r.Executor.Reboot(ctx); err != nil {
+		return fmt.Errorf("reboot: %w", err)
+	}
+	return nil
 }
 
 // reconcileBootcNode defines the result of the reconcile of the bootc nodes. It returns the results for the reconcile,
@@ -225,6 +349,12 @@ func (r *BootcNodeReconciler) reconcileBootcNode(
 	if image.InfoMatchesDigest(bn.Status.Booted, digested.Digest().String()) {
 		r.inflight.reset()
 		return reconcileResult{}, nil
+	}
+
+	if targetsRollbackEntry(bn, digested.Digest().String()) {
+		if res, handled := r.reconcileRollbackEntry(ctx, bn); handled {
+			return res, nil
+		}
 	}
 
 	stageErr := r.inflight.takeErr()
@@ -328,6 +458,27 @@ func (s *stageOp) acquire(log logr.Logger, image string, cancel context.CancelFu
 	s.image = image
 	s.cancel = cancel
 	s.err = nil
+}
+
+// cancelAndReset cancels an in-flight stage and drops its error and backoff,
+// for when the image it was working towards no longer matters.
+func (s *stageOp) cancelAndReset(log logr.Logger) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cancel != nil {
+		log.Info("Cancelling in-flight stage", "image", s.image)
+		s.cancel()
+		s.cancel = nil
+		s.image = ""
+	}
+	s.err = nil
+	s.retries = 0
+}
+
+// waitIdle blocks until no bootc switch process is running.
+func (s *stageOp) waitIdle() {
+	s.runMu.Lock()
+	defer s.runMu.Unlock()
 }
 
 func (s *stageOp) reset() {

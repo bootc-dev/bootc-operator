@@ -24,6 +24,14 @@ type Executor interface {
 	Stage(ctx context.Context, image string) error
 	Reboot(ctx context.Context) error
 	ApplyUpdate(ctx context.Context, softReboot bool) error
+	// Rollback runs `bootc rollback`, which queues the rollback entry as
+	// the next boot. It toggles: running it while a rollback is already
+	// queued cancels it, so callers must check Status.RollbackQueued.
+	Rollback(ctx context.Context) error
+	// RollbackAndSoftReboot runs `bootc rollback --apply --soft-reboot=auto`,
+	// which queues the rollback entry and restarts into it, with a soft
+	// reboot when possible. Like Rollback it toggles a queued rollback.
+	RollbackAndSoftReboot(ctx context.Context) error
 }
 
 // Centralized bootc command builders.
@@ -50,6 +58,14 @@ func bootcApplyUpdateArgs(softReboot bool) []string {
 		args = append(args, "--soft-reboot=auto")
 	}
 	return args
+}
+
+func bootcRollbackArgs() []string {
+	return []string{"bootc", "rollback"}
+}
+
+func bootcRollbackSoftRebootArgs() []string {
+	return []string{"bootc", "rollback", "--apply", "--soft-reboot=auto"}
 }
 
 func systemctlRebootArgs() []string {
@@ -224,6 +240,30 @@ func (e *HostExecutor) ApplyUpdate(ctx context.Context, softReboot bool) error {
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("running bootc apply: %s: %w", out, err)
+	}
+	return nil
+}
+
+func (e *HostExecutor) Rollback(ctx context.Context) error {
+	log := logf.FromContext(ctx)
+
+	cmd := e.nsenterCmd(ctx, bootcRollbackArgs()...)
+	log.Info("Executing", "cmd", strings.Join(cmd.Args, " "))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("running bootc rollback: %s: %w", out, err)
+	}
+	return nil
+}
+
+func (e *HostExecutor) RollbackAndSoftReboot(ctx context.Context) error {
+	log := logf.FromContext(ctx)
+
+	cmd := e.nsenterCmd(ctx, bootcRollbackSoftRebootArgs()...)
+	log.Info("Executing", "cmd", strings.Join(cmd.Args, " "))
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("running bootc rollback --apply: %s: %w", out, err)
 	}
 	return nil
 }
