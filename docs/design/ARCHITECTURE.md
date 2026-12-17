@@ -110,6 +110,7 @@ spec:
   rollout:
     maxUnavailable: 1        # int or percentage string (e.g. "25%")
     paused: false            # when true, no new rollouts start
+    deployedImagePolicy: Rollback # Rollback (default), Redeploy
   disruption:
     rebootPolicy: AllowSoftReboot # RebootOnly (default), AllowSoftReboot
   pullSecretRef:
@@ -138,6 +139,7 @@ Pool conditions and their reasons:
 | Degraded  | True   | NodeConflict      | Node selector overlaps with another pool            |
 | Degraded  | True   | NodeDegraded      | At least one node has errors or isn't converging    |
 | Degraded  | True   | SoftRebootUnsupported | `AllowSoftReboot` pool has nodes whose bootc cannot soft reboot; no new reboot slots |
+| Degraded  | True   | RedeployUnsupported | `Redeploy` pool has nodes that must redeploy their rollback entry but whose backend (composefs) cannot; they refuse the update |
 | Degraded  | True   | RolloutHalted     | 2+ unhealthy nodes in reboot slots; rollout stopped |
 | Degraded  | True   | InvalidSpec       | Pool spec contains invalid values                   |
 | Degraded  | False  | Healthy           | No issues                                           |
@@ -174,6 +176,7 @@ spec:                       # ← written by controller
     name: my-pull-secret
     namespace: bootc-operator
   pullSecretHash: sha256:e3b0c4...
+  deployedImagePolicy: Rollback  # Rollback or Redeploy, copied from the pool
 status:                     # ← written by daemon
   bootcVersion: "1.8.0"     # host bootc binary version
   booted:
@@ -254,11 +257,18 @@ spec (from the controller) and local bootc status.
 \* Soft reboot needs `rebootPolicy: AllowSoftReboot` and the `SoftReboot`
 bootc feature, see [Optional bootc features](#optional-bootc-features).
 
+The diagram shows the update path. When `desiredImage` is the node's rollback
+entry, the daemon follows the [deployed image policy](#deployed-image-policy)
+instead of running `bootc switch`.
+
 The daemon sets `Idle=True` when `desiredImage == booted` (or on startup
-if they match). It sets `Idle=False` with the appropriate reason when an
-update cycle is in progress. Errors are reported via the `Degraded`
-condition independently of `Idle`. The daemon never claims whether the
-node is "up to date" -- that determination is made by the controller.
+if they match). Idle means the next boot is the desired image too: if a
+rollback is queued (`rollbackQueued` in `bootc status`), the daemon runs
+`bootc rollback` once more to cancel it. It sets `Idle=False` with the
+appropriate reason when an update cycle is in progress. Errors are reported
+via the `Degraded` condition independently of `Idle`. The daemon never claims
+whether the node is "up to date" -- that determination is made by the
+controller.
 
 On startup and on fsnotify event (see [Detecting bootc status
 changes](#detecting-bootc-status-changes)), the daemon reads `bootc
@@ -585,7 +595,58 @@ Pool Reconciler: assigns freed slot to next Staged node
   previous digest. The reconciler updates `targetDigest` and sets
   `desiredImage` on all BootcNodes as usual. Nodes already running
   that image are Idle. Nodes that were updated to the new image go
-  through the normal staging/reboot cycle.
+  through the usual staging/reboot cycle, in the same reboot slots. How
+  they reach the image depends on whether it is still deployed on the node,
+  see below.
+
+### Deployed image policy
+
+The daemon stages every change with `bootc switch`, which creates a new
+deployment and merges the current `/etc` into it. This fails for an image that
+is already deployed on the composefs backend, so going back to the previous
+image could not work. `bootc rollback` instead reorders the boot entries: the
+previous deployment boots again with *its* `/etc`, and changes made to `/etc`
+since the update are lost. The daemon can not infer which one the user wants
+(a target that is not on disk looks the same for an upgrade and for a rollback
+to a garbage-collected image), so `spec.rollout.deployedImagePolicy`, copied to
+`BootcNode.spec.deployedImagePolicy`, makes it explicit. It only applies when
+the desired image is the node's rollback entry. The daemon compares digests:
+
+| Target matches | `Rollback` (default) | `Redeploy` |
+|---|---|---|
+| booted | idle | idle |
+| staged | normal reboot flow | normal reboot flow |
+| rollback entry | `bootc rollback` | `bootc switch`, or refuse without `RedeployDeployedImage` |
+| nothing | `bootc switch` | `bootc switch` |
+
+An empty policy (a BootcNode written by an older controller) is treated as
+`Rollback`. Pinned and other deployments are not considered.
+
+With `Rollback` there is nothing to pull, so the daemon reports
+`Idle=False/Staged` right away, and cancels any in-flight stage and resets the
+stage backoff, so a stale stage error can not delay the rollback. When the
+controller sets `desiredImageState: Booted`, the daemon reports
+`Idle=False/Rebooting`, runs `bootc rollback` and `systemctl reboot`, or `bootc
+rollback --apply --soft-reboot=auto` for `AllowSoftReboot` pools whose node
+reports `SoftReboot` (unlike `bootc switch`, it does not need `DownloadOnly`).
+`bootc rollback` toggles instead of being idempotent, so it is skipped if a
+fresh `bootc status` already shows `rollbackQueued`, as after a crash between
+the two steps. The queued rollback is then booted with a full reboot, as a
+soft reboot would need `bootc rollback` again. `bootc rollback` also discards a
+staged deployment.
+
+With `Redeploy`, the daemon needs the `RedeployDeployedImage` feature. The
+daemon refuses to run `bootc switch` on a node without it and reports
+`Degraded`. Because staging happens before a reboot slot is assigned, the
+controller can not stop the failing switch by holding slots back, so the
+daemon refuses and the controller explains: the pool is `Degraded` with reason
+`RedeployUnsupported`, naming those nodes. The check runs on every reconcile and
+clears once the feature is reported. It counts `Degraded` nodes, since the
+refusing node is the one that is `Degraded`, and only skips nodes that have not
+been reconciled by a daemon yet (`observedGeneration == 0`).
+
+Node events for a rollback say that `/etc` is restored from the previous
+deployment.
 
 ## bootc Integration Points
 
@@ -598,6 +659,8 @@ mount namespace.
 | Detect features | `bootc switch --help` | Once per daemon lifetime, see [Optional bootc features](#optional-bootc-features) |
 | Stage update | `bootc switch <image>` | Stages unlocked -- an unplanned reboot applies it. Locked staging with `--download-only` is not implemented yet ([pending upstream](https://github.com/bootc-dev/bootc/issues/2137)) |
 | Reboot | `systemctl reboot` | Applies the staged deployment |
+| Roll back | `bootc rollback`, then `systemctl reboot`, or `bootc rollback --apply --soft-reboot=auto` | Target is the rollback entry with the `Rollback` policy, see [Deployed image policy](#deployed-image-policy). Soft reboot needs `AllowSoftReboot` and `SoftReboot`. Toggles, so skipped when `rollbackQueued` |
+| Cancel queued rollback | `bootc rollback` | Desired image is booted while `rollbackQueued` is true |
 | Apply + soft reboot | `bootc switch --from-downloaded --apply --soft-reboot=auto` | Userspace-only restart when possible. Needs `SoftReboot` |
 | React to changes | fsnotify on `/proc/1/root/ostree/bootc` | See below |
 
@@ -617,6 +680,11 @@ changes across a reboot, which restarts the daemon) and reports the result in
   [bootc#2741](https://github.com/bootc-dev/bootc/issues/2741): bootc ignores
   `--soft-reboot` unless the update is applied with `--from-downloaded`.
 
+- `RedeployDeployedImage`: bootc can switch to an image that is already
+  deployed. Not probed from the CLI: the composefs backend refuses it, so the
+  daemon reports it when the booted deployment uses the ostree backend, read
+  from `bootc status` on every reconcile. Needed by `deployedImagePolicy: Redeploy`.
+
 A failed probe is not cached: the node is `Degraded`, does not stage, and keeps
 its last reported features until the next reconcile succeeds.
 
@@ -634,6 +702,11 @@ The controller acts on the reported features per pool:
   to `RebootOnly` or upgrade bootc. Nodes already holding a slot finish.
 - Only nodes that have reported (`observedGeneration > 0`) and are not
   `Degraded` count; the others cannot stage or get a slot anyway.
+- A `Redeploy` pool is `Degraded` with reason `RedeployUnsupported` when nodes
+  lacking `RedeployDeployedImage` have the target as their rollback entry. No
+  slots are held back: those nodes refuse the update, see
+  [Deployed image policy](#deployed-image-policy). During an operator upgrade
+  an old daemon does not report the feature yet, so this can show up briefly.
 
 #### Unplanned reboots while Staged
 
@@ -705,7 +778,8 @@ the operator namespace.
 2. **Health checks and automatic rollback**: When enabled, monitors node
    health and automatically roll back if unhealthy. Simplest is NotReady,
    but could integrate with systemd's Automatic Boot Assessment (i.e.
-   `boot-complete.target`) for more customization.
+   `boot-complete.target`) for more customization. It should reuse
+   `deployedImagePolicy` to decide how nodes go back.
 
 3. **Maintenance windows**: Allow pools to specify time windows during which
    reboots are permitted (e.g. weekends, off-peak hours). Staging would
