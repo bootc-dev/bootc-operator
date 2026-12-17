@@ -882,6 +882,12 @@ func (r *BootcNodePoolReconciler) syncBootcNodeSpec(
 		needPatch = true
 	}
 
+	newDeployedImagePolicy := effectiveDeployedImagePolicy(pool)
+	if modified.Spec.DeployedImagePolicy != newDeployedImagePolicy {
+		modified.Spec.DeployedImagePolicy = newDeployedImagePolicy
+		needPatch = true
+	}
+
 	if needPatch {
 		if err := r.Patch(ctx, modified, client.MergeFrom(bn)); err != nil {
 			return fmt.Errorf("patching BootcNode: %w", err)
@@ -897,6 +903,18 @@ func effectiveRebootPolicy(pool *bootcv1alpha1.BootcNodePool) bootcv1alpha1.Rebo
 		return pool.Spec.Disruption.RebootPolicy
 	}
 	return bootcv1alpha1.RebootPolicyRebootOnly
+}
+
+// effectiveDeployedImagePolicy returns the pool's deployed image policy.
+// The CRD default does not apply when the optional spec.rollout is absent,
+// so it is repeated here.
+func effectiveDeployedImagePolicy(
+	pool *bootcv1alpha1.BootcNodePool,
+) bootcv1alpha1.DeployedImagePolicyStrategy {
+	if pool.Spec.Rollout != nil && pool.Spec.Rollout.DeployedImagePolicy != "" {
+		return pool.Spec.Rollout.DeployedImagePolicy
+	}
+	return bootcv1alpha1.DeployedImagePolicyStrategyRollback
 }
 
 // desiredImageFromPool constructs the desiredImage pullspec from the
@@ -930,6 +948,7 @@ func (r *BootcNodePoolReconciler) createBootcNode(
 	}
 
 	bn.Spec.RebootPolicy = effectiveRebootPolicy(pool)
+	bn.Spec.DeployedImagePolicy = effectiveDeployedImagePolicy(pool)
 
 	// Record ownership of the os-not-ready startup taint if the node carries
 	// it. This must be done at join time so that nodes already running the
