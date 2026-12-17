@@ -144,9 +144,10 @@ func TestReconcileBootcVersionErrorNotDegraded(t *testing.T) {
 
 func TestReconcileBootcFeatures(t *testing.T) {
 	tests := []struct {
-		name string
-		help string
-		want []bootcv1alpha1.BootcFeature
+		name   string
+		help   string
+		ostree bool
+		want   []bootcv1alpha1.BootcFeature
 	}{
 		{name: "none", help: "Options:\n      --apply\n", want: nil},
 		{
@@ -159,6 +160,22 @@ func TestReconcileBootcFeatures(t *testing.T) {
 			help: "Options:\n      --apply\n      --download-only\n      --from-downloaded\n",
 			want: []bootcv1alpha1.BootcFeature{bootcv1alpha1.BootcFeatureDownloadOnly},
 		},
+		{
+			name:   "ostree backend",
+			help:   "Options:\n      --apply\n",
+			ostree: true,
+			want:   []bootcv1alpha1.BootcFeature{bootcv1alpha1.BootcFeatureRedeployDeployedImage},
+		},
+		{
+			name:   "all",
+			help:   testSwitchHelpAll,
+			ostree: true,
+			want: []bootcv1alpha1.BootcFeature{
+				bootcv1alpha1.BootcFeatureDownloadOnly,
+				bootcv1alpha1.BootcFeatureSoftReboot,
+				bootcv1alpha1.BootcFeatureRedeployDeployedImage,
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -170,6 +187,9 @@ func TestReconcileBootcFeatures(t *testing.T) {
 
 			fake := newTestEnv(t)
 			fake.status = newBootcStatus(testutil.DigestA)
+			if tt.ostree {
+				fake.status.Status.Booted.Ostree = &bootc.OstreeInfo{Stateroot: "default"}
+			}
 			fake.switchHelp = tt.help
 
 			bn := testutil.NewBootcNode(testNodeName, testutil.ImageDigestRefA)

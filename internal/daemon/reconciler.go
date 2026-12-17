@@ -411,18 +411,25 @@ func (r *BootcNodeReconciler) populateBootcFields(
 	if err != nil {
 		return fmt.Errorf("detecting bootc features: %w", err)
 	}
-	bn.Status.BootcFeatures = convertFeatures(features)
+	bn.Status.BootcFeatures = convertFeatures(features, status.Status.Booted)
 
 	return nil
 }
 
-func convertFeatures(f bootc.Features) []bootcv1alpha1.BootcFeature {
+// convertFeatures builds the reported feature list. Unlike the others,
+// RedeployDeployedImage is not a CLI capability but a property of the
+// backend: bootc switch refuses an already deployed image on composefs only.
+// It is derived from the booted entry on every reconcile, not probed.
+func convertFeatures(f bootc.Features, booted *bootc.BootEntry) []bootcv1alpha1.BootcFeature {
 	var out []bootcv1alpha1.BootcFeature
 	if f.DownloadOnly {
 		out = append(out, bootcv1alpha1.BootcFeatureDownloadOnly)
 	}
 	if f.SoftReboot {
 		out = append(out, bootcv1alpha1.BootcFeatureSoftReboot)
+	}
+	if booted != nil && booted.Ostree != nil {
+		out = append(out, bootcv1alpha1.BootcFeatureRedeployDeployedImage)
 	}
 	return out
 }
