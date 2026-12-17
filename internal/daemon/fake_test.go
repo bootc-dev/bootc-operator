@@ -137,6 +137,12 @@ func (f *fakeExecutor) getStageCancelled() bool {
 	return f.stageCancelled
 }
 
+func (f *fakeExecutor) getQueued() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.status.Status.RollbackQueued
+}
+
 func (f *fakeExecutor) getRollbackCalls() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()

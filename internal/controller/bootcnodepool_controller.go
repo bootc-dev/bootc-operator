@@ -460,6 +460,7 @@ func (r *BootcNodePoolReconciler) Reconcile(
 	clearPoolDegradedReason(&pool, bootcv1alpha1.PoolNodeConflict)
 	clearPoolDegradedReason(&pool, bootcv1alpha1.PoolNodeDegraded)
 	clearPoolDegradedReason(&pool, bootcv1alpha1.PoolSoftRebootUnsupported)
+	clearPoolDegradedReason(&pool, bootcv1alpha1.PoolRedeployUnsupported)
 	clearPoolDegradedReason(&pool, bootcv1alpha1.PoolRolloutHalted)
 	clearPoolDegradedReason(&pool, bootcv1alpha1.PoolInvalidSpec)
 
@@ -1332,6 +1333,10 @@ func (r *BootcNodePoolReconciler) removeOsNotReadyTaintAndAnnotation(
 // reconcile, the highest-precedence reason wins. setPoolDegraded uses this to
 // avoid overwriting a higher-precedence reason with a lower one.
 //
+// RedeployUnsupported outranks NodeDegraded because it explains why the
+// refusing nodes are degraded. It does not block slots, unlike
+// SoftRebootUnsupported, but the two rarely apply together.
+//
 // InvalidSpec and TagResolutionError cause early returns in Reconcile and
 // don't coexist with the others in practice, but are included for
 // completeness.
@@ -1339,11 +1344,12 @@ var poolDegradedPrecedence = map[string]int{
 	bootcv1alpha1.PoolHealthy:               0,
 	bootcv1alpha1.PoolNodeDegraded:          1,
 	bootcv1alpha1.PoolSoftRebootUnsupported: 2,
-	bootcv1alpha1.PoolSecretError:           3,
-	bootcv1alpha1.PoolNodeConflict:          4,
-	bootcv1alpha1.PoolRolloutHalted:         5,
-	bootcv1alpha1.PoolInvalidSpec:           6,
-	bootcv1alpha1.PoolTagResolutionError:    7,
+	bootcv1alpha1.PoolRedeployUnsupported:   3,
+	bootcv1alpha1.PoolSecretError:           4,
+	bootcv1alpha1.PoolNodeConflict:          5,
+	bootcv1alpha1.PoolRolloutHalted:         6,
+	bootcv1alpha1.PoolInvalidSpec:           7,
+	bootcv1alpha1.PoolTagResolutionError:    8,
 }
 
 // setPoolDegraded sets the Degraded condition on the pool, but only if the new

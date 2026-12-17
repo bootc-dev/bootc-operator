@@ -981,10 +981,20 @@ func TestQueuedRollbackWithBootedDesiredImage(t *testing.T) {
 	tests := []struct {
 		name         string
 		queued       bool
+		rollbackErr  error
 		wantRollback int
+		wantQueued   bool
+		wantDegraded bool
 	}{
 		{name: "queued rollback is cancelled", queued: true, wantRollback: 1},
 		{name: "nothing queued"},
+		{
+			name:         "cancelling fails",
+			queued:       true,
+			rollbackErr:  errors.New("rollback failed"),
+			wantQueued:   true,
+			wantDegraded: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -998,6 +1008,7 @@ func TestQueuedRollbackWithBootedDesiredImage(t *testing.T) {
 			fake.status = newBootcStatus(testutil.DigestA)
 			fake.status.Status.Rollback = newBootEntry(testutil.ImageDigestRefB, testutil.DigestB)
 			fake.status.Status.RollbackQueued = tt.queued
+			fake.rollbackErr = tt.rollbackErr
 
 			bn := testutil.NewBootcNode(testNodeName, testutil.ImageDigestRefA)
 			g.Expect(k8sClient.Create(ctx, bn)).To(Succeed())
@@ -1005,6 +1016,13 @@ func TestQueuedRollbackWithBootedDesiredImage(t *testing.T) {
 				_ = k8sClient.Delete(ctx, bn)
 			})
 
+			wantDegraded := Not(HaveField("Status", metav1.ConditionTrue))
+			if tt.wantDegraded {
+				wantDegraded = And(
+					HaveField("Status", metav1.ConditionTrue),
+					HaveField("Message", ContainSubstring("cancelling queued rollback")),
+				)
+			}
 			g.Eventually(func() (bootcv1alpha1.BootcNodeStatus, error) {
 				var got bootcv1alpha1.BootcNode
 				err := k8sClient.Get(ctx, client.ObjectKeyFromObject(bn), &got)
@@ -1012,16 +1030,36 @@ func TestQueuedRollbackWithBootedDesiredImage(t *testing.T) {
 			}).Should(And(
 				HaveField("ObservedGeneration", BeNumerically(">", 0)),
 				HaveField("Conditions", ContainElement(And(
-					HaveField("Type", bootcv1alpha1.NodeIdle),
-					HaveField("Status", metav1.ConditionTrue),
+					HaveField("Type", bootcv1alpha1.NodeDegraded), wantDegraded,
 				))),
 			))
+
+			// Trigger more reconciles: bootc rollback toggles, so a node
+			// whose rollback is cancelled must not be toggled back.
+			g.Eventually(func() error {
+				var latest bootcv1alpha1.BootcNode
+				if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(bn), &latest); err != nil {
+					return err
+				}
+				latest.Spec.RebootPolicy = bootcv1alpha1.RebootPolicyAllowSoftReboot
+				return k8sClient.Update(ctx, &latest)
+			}).Should(Succeed())
+			g.Eventually(func() int64 {
+				var got bootcv1alpha1.BootcNode
+				_ = k8sClient.Get(ctx, client.ObjectKeyFromObject(bn), &got)
+				return got.Status.ObservedGeneration - got.Generation
+			}).Should(BeZero())
+
 			if tt.wantRollback > 0 {
-				g.Eventually(fake.getRollbackCalls).Should(Equal(tt.wantRollback))
+				g.Eventually(fake.getRollbackCalls).Should(BeNumerically(">=", tt.wantRollback))
 			}
-			// Cancelling must happen once: bootc rollback toggles.
-			g.Consistently(fake.getRollbackCalls, quietPeriod).Should(Equal(tt.wantRollback))
-			g.Expect(fake.getRebooted()).To(BeFalse())
+			g.Consistently(func(g Gomega) {
+				g.Expect(fake.getRebooted()).To(BeFalse())
+				g.Expect(fake.getQueued()).To(Equal(tt.wantQueued))
+				if tt.rollbackErr == nil {
+					g.Expect(fake.getRollbackCalls()).To(Equal(tt.wantRollback))
+				}
+			}, quietPeriod).Should(Succeed())
 		})
 	}
 }

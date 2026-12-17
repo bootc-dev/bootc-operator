@@ -316,6 +316,11 @@ func (r *BootcNodeReconciler) rollbackAndReboot(ctx context.Context, softReboot 
 func (r *BootcNodeReconciler) cancelQueuedRollback(ctx context.Context) error {
 	log := logf.FromContext(ctx).WithValues("node", r.NodeName)
 
+	// A stage for an image that is no longer wanted must not race with
+	// bootc rollback on the sysroot.
+	r.inflight.cancelAndReset(log)
+	r.inflight.waitIdle()
+
 	status, _, err := r.StatusWatcher.refresh(ctx)
 	if err != nil {
 		return fmt.Errorf("getting bootc status: %w", err)
