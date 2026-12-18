@@ -44,6 +44,7 @@ var operatorCRDNames = []string{
 // verifies the operator still works.
 func TestOperatorUpgrade(t *testing.T) {
 	e2eutil.Providers(t, "bink", "eks")
+	e2eutil.Disruptive(t, "uninstalls and reinstalls the operator and its CRDs")
 
 	releaseTag := os.Getenv("E2E_OPERATOR_RELEASE_TAG")
 	if releaseTag == "" {

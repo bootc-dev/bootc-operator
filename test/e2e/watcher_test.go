@@ -24,7 +24,7 @@ import (
 // daemon restart triggering reconciliation.
 func TestExternalBootcStatusChange(t *testing.T) {
 	e2eutil.Providers(t, "bink")
-	t.Parallel()
+	e2eutil.ParallelSafe(t)
 	g := NewWithT(t)
 	g.SetDefaultEventuallyTimeout(pollTimeout)
 	g.SetDefaultEventuallyPollingInterval(pollInterval)
