@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/go-logr/logr"
 	"k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -152,7 +153,7 @@ func newTestEnv(t *testing.T) *fakeExecutor {
 	fake := &fakeExecutor{version: testBootcVersionOutput, switchHelp: testSwitchHelpAll}
 	testReconciler.Executor = fake
 	testReconciler.rebootIssued = false
-	testReconciler.inflight.reset()
+	testReconciler.inflight.cancelAndReset(logr.Discard())
 	testReconciler.StatusWatcher = &StatusWatcher{
 		Events:   testReconciler.StatusWatcher.Events,
 		NodeName: testNodeName,

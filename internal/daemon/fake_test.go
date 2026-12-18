@@ -29,7 +29,15 @@ type fakeExecutor struct {
 	stageErr  error
 	stageImg  string
 	stageHook func()
+	// stageCancelled records whether the stage context was cancelled by
+	// the time the stage finished.
+	stageCancelled bool
 
+	rollbackCalls int
+	rollbackSoft  bool
+	rollbackErr   error
+
+	rebootErrs  []error
 	rebooted    bool
 	applied     bool
 	appliedSoft bool
@@ -68,7 +76,7 @@ func (f *fakeExecutor) SwitchHelp(_ context.Context) ([]byte, error) {
 	return []byte(f.switchHelp), nil
 }
 
-func (f *fakeExecutor) Stage(_ context.Context, image string) error {
+func (f *fakeExecutor) Stage(ctx context.Context, image string) error {
 	f.mu.Lock()
 	f.stageImg = image
 	f.mu.Unlock()
@@ -76,6 +84,9 @@ func (f *fakeExecutor) Stage(_ context.Context, image string) error {
 	if f.stageHook != nil {
 		f.stageHook()
 	}
+	f.mu.Lock()
+	f.stageCancelled = ctx.Err() != nil
+	f.mu.Unlock()
 	if f.stageErr != nil {
 		return f.stageErr
 	}
@@ -90,6 +101,11 @@ func (f *fakeExecutor) Stage(_ context.Context, image string) error {
 func (f *fakeExecutor) Reboot(_ context.Context) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if len(f.rebootErrs) > 0 {
+		err := f.rebootErrs[0]
+		f.rebootErrs = f.rebootErrs[1:]
+		return err
+	}
 	f.rebooted = true
 	return nil
 }
@@ -100,6 +116,54 @@ func (f *fakeExecutor) ApplyUpdate(_ context.Context, softReboot bool) error {
 	f.applied = true
 	f.appliedSoft = softReboot
 	return nil
+}
+
+// Rollback toggles rollbackQueued like bootc does. Before the reboot, bootc
+// status keeps listing the same boot entries.
+func (f *fakeExecutor) Rollback(_ context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rollbackCalls++
+	if f.rollbackErr != nil {
+		return f.rollbackErr
+	}
+	f.status.Status.RollbackQueued = !f.status.Status.RollbackQueued
+	return nil
+}
+
+func (f *fakeExecutor) getStageCancelled() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.stageCancelled
+}
+
+func (f *fakeExecutor) getQueued() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.status.Status.RollbackQueued
+}
+
+func (f *fakeExecutor) getRollbackCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.rollbackCalls
+}
+
+// RollbackAndSoftReboot queues the rollback and restarts into it in one step.
+func (f *fakeExecutor) RollbackAndSoftReboot(ctx context.Context) error {
+	if err := f.Rollback(ctx); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.rollbackSoft = true
+	return nil
+}
+
+func (f *fakeExecutor) getRollbackSoft() bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.rollbackSoft
 }
 
 func (f *fakeExecutor) setStatusErr(err error) {
