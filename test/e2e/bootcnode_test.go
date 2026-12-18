@@ -39,7 +39,7 @@ const (
 // and the node is labeled bootc.dev/managed.
 func TestControllerMembership(t *testing.T) {
 	e2eutil.Providers(t, "bink", "eks")
-	t.Parallel()
+	e2eutil.ParallelSafe(t)
 	g := NewWithT(t)
 	g.SetDefaultEventuallyTimeout(pollTimeout)
 	g.SetDefaultEventuallyPollingInterval(pollInterval)
@@ -103,7 +103,7 @@ func TestControllerMembership(t *testing.T) {
 // full update lifecycle: staging, reboot, and idle with the new image.
 func TestUpdateReboot(t *testing.T) {
 	e2eutil.Providers(t, "bink", "eks")
-	t.Parallel()
+	e2eutil.ParallelSafe(t)
 	g := NewWithT(t)
 	g.SetDefaultEventuallyTimeout(pollTimeout)
 	g.SetDefaultEventuallyPollingInterval(pollInterval)
@@ -258,7 +258,7 @@ func TestUpdateReboot(t *testing.T) {
 // and verifies re-resolution triggers a rollout.
 func TestTagResolution(t *testing.T) {
 	e2eutil.Providers(t, "bink")
-	t.Parallel()
+	e2eutil.ParallelSafe(t)
 	g := NewWithT(t)
 	g.SetDefaultEventuallyTimeout(pollTimeout)
 	g.SetDefaultEventuallyPollingInterval(pollInterval)
@@ -349,7 +349,7 @@ func TestMidRolloutImageChange(t *testing.T) {
 		"https://github.com/bootc-dev/bootc-operator/issues/256")
 
 	e2eutil.Providers(t, "bink")
-	t.Parallel()
+	e2eutil.ParallelSafe(t)
 	g := NewWithT(t)
 	g.SetDefaultEventuallyTimeout(pollTimeout)
 	g.SetDefaultEventuallyPollingInterval(pollInterval)
@@ -529,7 +529,7 @@ func getBootCount(t *testing.T, env *e2eutil.Env, ctx context.Context, nodeName 
 // and verifies the update completes.
 func TestPauseResume(t *testing.T) {
 	e2eutil.Providers(t, "bink", "eks")
-	t.Parallel()
+	e2eutil.ParallelSafe(t)
 	g := NewWithT(t)
 	g.SetDefaultEventuallyTimeout(pollTimeout)
 	g.SetDefaultEventuallyPollingInterval(pollInterval)
@@ -629,7 +629,7 @@ func TestPauseResume(t *testing.T) {
 // node enters degraded state and the update does not proceed.
 func TestNonExistingImage(t *testing.T) {
 	e2eutil.Providers(t, "bink", "eks")
-	t.Parallel()
+	e2eutil.ParallelSafe(t)
 	g := NewWithT(t)
 	g.SetDefaultEventuallyTimeout(pollTimeout)
 	g.SetDefaultEventuallyPollingInterval(pollInterval)
@@ -797,7 +797,7 @@ func TestSoftReboot(t *testing.T) {
 // so the update image is already available at both endpoints.
 func TestPullSecretAuth(t *testing.T) {
 	e2eutil.Providers(t, "bink", "eks")
-	t.Parallel()
+	e2eutil.ParallelSafe(t)
 	g := NewWithT(t)
 	g.SetDefaultEventuallyTimeout(pollTimeout)
 	g.SetDefaultEventuallyPollingInterval(pollInterval)
@@ -883,6 +883,7 @@ func TestPullSecretAuth(t *testing.T) {
 // Not parallel: this test modifies the shared auth registry.
 func TestPullSecretRotation(t *testing.T) {
 	e2eutil.Providers(t, "bink")
+	e2eutil.Disruptive(t, "rotates the shared auth registry's credentials")
 	g := NewWithT(t)
 	g.SetDefaultEventuallyTimeout(pollTimeout)
 	g.SetDefaultEventuallyPollingInterval(pollInterval)
@@ -1010,6 +1011,7 @@ func TestPullSecretRotation(t *testing.T) {
 // of #69 (kill the controller during a roll-out).
 func TestControllerRecovery(t *testing.T) {
 	e2eutil.Providers(t, "bink", "eks")
+	e2eutil.Disruptive(t, "scales the controller deployment to zero")
 	g := NewWithT(t)
 	g.SetDefaultEventuallyTimeout(pollTimeout)
 	g.SetDefaultEventuallyPollingInterval(pollInterval)
@@ -1206,7 +1208,7 @@ func poolAllUpdated(nodeCount int32, deployedDigest string) types.GomegaMatcher 
 // roll-out).
 func TestDaemonRecovery(t *testing.T) {
 	e2eutil.Providers(t, "bink", "eks")
-	t.Parallel()
+	e2eutil.ParallelSafe(t)
 	g := NewWithT(t)
 	g.SetDefaultEventuallyTimeout(pollTimeout)
 	g.SetDefaultEventuallyPollingInterval(pollInterval)
@@ -1274,7 +1276,7 @@ func TestDaemonRecovery(t *testing.T) {
 // that fails to come back after the reboot).
 func TestRebootTimeoutDegraded(t *testing.T) {
 	e2eutil.Providers(t, "bink")
-	t.Parallel()
+	e2eutil.ParallelSafe(t)
 	g := NewWithT(t)
 	g.SetDefaultEventuallyTimeout(pollTimeout)
 	g.SetDefaultEventuallyPollingInterval(pollInterval)
@@ -1347,6 +1349,7 @@ func TestRebootTimeoutDegraded(t *testing.T) {
 // released manifest rather than a same-version pod restart.
 func TestOperatorRestartResilience(t *testing.T) {
 	e2eutil.Providers(t, "bink", "eks")
+	e2eutil.Disruptive(t, "restarts the controller and the daemon")
 	g := NewWithT(t)
 	g.SetDefaultEventuallyTimeout(pollTimeout)
 	g.SetDefaultEventuallyPollingInterval(pollInterval)
@@ -1427,8 +1430,10 @@ func TestMultiNodeRollout(t *testing.T) {
 	// running test's nodes contend for the GitHub runner's memory. On
 	// EKS the nodes are real cloud VMs, so the test stays parallel
 	// there to keep the suite's wall time down.
-	if e2eutil.ProviderName() != "bink" {
-		t.Parallel()
+	if e2eutil.ProviderName() == "bink" {
+		e2eutil.Exclusive(t, "three node VMs fill the runner's memory")
+	} else {
+		e2eutil.ParallelSafe(t)
 	}
 	g := NewWithT(t)
 	g.SetDefaultEventuallyTimeout(pollTimeout)

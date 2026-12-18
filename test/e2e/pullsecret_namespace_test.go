@@ -33,7 +33,7 @@ import (
 // registry.
 func TestPullSecretNamespaces(t *testing.T) {
 	e2eutil.Providers(t, "bink", "eks")
-	t.Parallel()
+	e2eutil.ParallelSafe(t)
 	g := NewWithT(t)
 	g.SetDefaultEventuallyTimeout(pollTimeout)
 	g.SetDefaultEventuallyPollingInterval(pollInterval)
@@ -119,6 +119,7 @@ func TestPullSecretNamespaces(t *testing.T) {
 // proves that the controller can read a Secret through its namespace-scoped cache.
 func TestOperatorConfigPullSecretNamespaces(t *testing.T) {
 	e2eutil.Providers(t, "bink")
+	e2eutil.Disruptive(t, "changes the operator's startup configuration")
 	g := NewWithT(t)
 	g.SetDefaultEventuallyTimeout(pollTimeout)
 	g.SetDefaultEventuallyPollingInterval(pollInterval)

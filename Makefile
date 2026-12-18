@@ -119,8 +119,13 @@ E2E_BOOTC_POLL_INTERVAL ?= 10m
 # CONTRIBUTING.md, "Quarantining Flaky Tests".
 E2E_RUN_QUARANTINED ?=
 
+# Restricts the e2e run to some test classes: a comma-separated list of
+# parallel, disruptive and exclusive (e.g. `make e2e E2E_LANE=parallel`).
+# Unset runs every test. See CONTRIBUTING.md, "Test Classes and Lanes".
+E2E_LANE ?=
+
 .PHONY: e2e
-e2e: ## Run e2e tests (requires: make deploy-bink). V=1 for verbose. RUN=<regex> to filter. Set E2E_RUN_QUARANTINED=1 to also run quarantined tests.
+e2e: ## Run e2e tests (requires: make deploy-bink). V=1 for verbose. RUN=<regex> to filter. Set E2E_RUN_QUARANTINED=1 to also run quarantined tests. E2E_LANE=<classes> to run only some test classes.
 # NB: we `cd` here instead of passing a package path to `go test` so that `-v`
 # actually gives us streaming output (otherwise, it spawns a subprocess for
 # each package, even though we just have one here--but I really like streaming
@@ -130,6 +135,7 @@ e2e: ## Run e2e tests (requires: make deploy-bink). V=1 for verbose. RUN=<regex>
 		E2E_PROVIDER=bink \
 		E2E_BOOTC_POLL_INTERVAL=$(E2E_BOOTC_POLL_INTERVAL) \
 		E2E_RUN_QUARANTINED=$(E2E_RUN_QUARANTINED) \
+		E2E_LANE="$(E2E_LANE)" \
 		BINK_CLUSTER_NAME=$(BINK_CLUSTER_NAME) \
 		BINK_NODE_DISK_IMAGE=$(BINK_NODE_DISK_IMAGE) \
 		E2E_NODE_IMAGE_REGISTRY=$(BINK_LOCAL_REGISTRY_NODE_IMAGE) \
@@ -158,11 +164,12 @@ EKS_IMAGE_PULL_SECRET ?=
 EKS_NODE_PULL_SECRET ?=
 
 .PHONY: e2e-eks
-e2e-eks: helm ## Run e2e tests against EKS. V=1 for verbose. RUN=<regex> to filter.
+e2e-eks: helm ## Run e2e tests against EKS. V=1 for verbose. RUN=<regex> to filter. E2E_LANE=<classes> to run only some test classes.
 	rm -rf $(ARTIFACTS)
 	cd test/e2e && KUBECONFIG="$(KUBECONFIG)" \
 		E2E_PROVIDER=eks \
 		E2E_RUN_QUARANTINED=$(E2E_RUN_QUARANTINED) \
+		E2E_LANE="$(E2E_LANE)" \
 		EKS_CLUSTER_NAME="$(EKS_CLUSTER_NAME)" \
 		EKS_NODE_GROUP="$(EKS_NODE_GROUP)" \
 		AWS_REGION="$(AWS_REGION)" \

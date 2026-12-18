@@ -183,6 +183,44 @@ E2E_RUN_QUARANTINED=1 make e2e RUN=TestMidRolloutImageChange
 CI leaves the variable unset. Quarantine is temporary by design: remove
 the call once the test is reliably green again.
 
+### Test Classes and Lanes
+
+Every e2e test that needs a cluster declares how it may share that cluster
+with other tests, by calling one of these helpers after `Providers` and
+before provisioning anything:
+
+```go
+func TestFoo(t *testing.T) {
+	e2eutil.Providers(t, "bink", "eks")
+	e2eutil.ParallelSafe(t)
+
+	// ... rest of the test
+}
+```
+
+- `e2eutil.ParallelSafe(t)`: the test changes nothing other tests depend
+  on; typically it only touches the nodes and pools it creates. It runs
+  alongside other parallel tests. This is the class to aim for.
+- `e2eutil.Disruptive(t, reason)`: the test changes state other tests depend
+  on, such as the operator deployment or the shared registry credentials. It
+  runs on its own, before the parallel tests start.
+- `e2eutil.Exclusive(t, reason)`: the test leaves shared state alone but
+  needs the machine's resources to itself. It also runs on its own.
+
+A unit test in `test/e2e/e2eutil` fails if an e2e test declares no class.
+A test that needs no cluster declares none; list it in `unclassifiedTests`
+in `test/e2e/e2eutil/classification_test.go` instead.
+
+`E2E_LANE` restricts a run to some classes; tests of the other classes are
+skipped. It takes a comma-separated list and runs everything when unset:
+
+```shell
+make e2e E2E_LANE=parallel                # Skip disruptive and exclusive tests
+make e2e E2E_LANE=disruptive,exclusive    # Skip parallel-safe tests
+```
+
+Tests listed in `unclassifiedTests` run in every lane.
+
 ### Internal Registry
 
 The bink cluster includes an internal container registry. From the host, push
