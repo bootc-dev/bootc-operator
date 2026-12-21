@@ -1,4 +1,4 @@
-# Helm Chart
+# Helm charts
 
 ## Prerequisites
 
@@ -7,78 +7,63 @@
 
 ## Install
 
-The operator chart includes the CRDs as a
-[dependency](https://helm.sh/docs/helm/helm_dependency/). CRDs are
-installed in a sub-chart (instead of the `crds/` directory) so that
-`helm upgrade` can update them.
+Install two Helm releases in the `bootc-operator` namespace. The
+`bootc-operator-crds` chart owns the cluster-wide API definitions. The
+`bootc-operator` chart installs the controller, daemon and their permissions.
 
-Install from the OCI registry:
+For a fresh installation, replace `X.Y.Z` with a version that ships the
+operator without bundled CRDs. Use the same version for both charts,
+without the leading `v`. For older releases, follow the installation
+instructions for that release.
 
-```bash
-helm install bootc-operator oci://ghcr.io/bootc-dev/bootc-operator/charts/bootc-operator \
-  --create-namespace --namespace bootc-operator
-```
-
-To install a specific version:
-
-```bash
-helm install bootc-operator oci://ghcr.io/bootc-dev/bootc-operator/charts/bootc-operator \
-  --version 0.1.0 --create-namespace --namespace bootc-operator
-```
-
-Alternatively, generate and install the chart from a local checkout:
-
-```bash
-make helm
-helm dependency build ./chart/bootc-operator
-helm install bootc-operator ./chart/bootc-operator \
-  --create-namespace --namespace bootc-operator
-```
-
-The chart installs the configuration CRD and the operator's read permissions.
-It does not create a `BootcOperatorConfig` instance. See
-[Configuring the operator](operations/configuration.md) to add one.
-
-By default the chart uses the image
-`ghcr.io/bootc-dev/bootc-operator:<appVersion>` where `appVersion` is
-defined in `Chart.yaml`.
-
-### Configure before first startup
-
-For custom settings on first startup, install the CRDs and operator as separate
-Helm releases. This procedure is for a fresh installation; do not use it to
-transfer CRDs from an existing combined release.
-
-1. Install the CRDs. Replace `X.Y.Z` with a published chart version containing
-   `BootcOperatorConfig`, and use that version for both charts:
+1. Install the CRDs and wait for the APIs to become available.
 
    ```bash
    CHART_VERSION=X.Y.Z
-   helm install bootc-operator-crds \
-     oci://ghcr.io/bootc-dev/bootc-operator/charts/bootc-operator-crds \
-     --version "$CHART_VERSION" --create-namespace --namespace bootc-operator
-   kubectl wait --for=condition=Established \
-     crd/bootcoperatorconfigs.node.bootc.dev --timeout=1m
+   CHARTS=oci://ghcr.io/bootc-dev/bootc-operator/charts
+   helm install bootc-operator-crds "$CHARTS/bootc-operator-crds" \
+     --version "$CHART_VERSION" --namespace bootc-operator --create-namespace --wait
    ```
 
-2. Check for an existing configuration. If one exists, edit it instead of
-   creating another. Otherwise, prepare an `operator-config.yaml` using the
-   [configuration example](operations/configuration.md), set the desired
-   values, and apply it:
+2. For custom settings on first startup, [apply your configuration](#configure-before-first-startup)
+   before running the operator install command.
 
    ```bash
-   kubectl get bootcoperatorconfigs
-   kubectl apply -f operator-config.yaml
+   helm install bootc-operator "$CHARTS/bootc-operator" \
+     --version "$CHART_VERSION" --namespace bootc-operator
    ```
 
-3. Install the operator with its CRD dependency disabled, since the separate
-   release already owns the CRDs:
+By default the operator chart uses the image
+`ghcr.io/bootc-dev/bootc-operator:<appVersion>` defined by `Chart.yaml`.
 
-   ```bash
-   helm install bootc-operator \
-     oci://ghcr.io/bootc-dev/bootc-operator/charts/bootc-operator \
-     --version "$CHART_VERSION" --namespace bootc-operator --set crds.install=false
-   ```
+### Install from a local checkout
+
+```bash
+make helm
+helm install bootc-operator-crds ./chart/bootc-operator-crds \
+  --namespace bootc-operator --create-namespace --wait
+helm install bootc-operator ./chart/bootc-operator --namespace bootc-operator
+```
+
+The checked-in `appVersion` can lag behind the source. To test the current
+code, use the [custom image](#custom-image) example in place of the final
+command and point it at an image built from your checkout.
+
+### Configure before first startup
+
+Neither chart creates a `BootcOperatorConfig` instance. After installing
+the CRDs and before installing the operator, check for an existing instance.
+
+```bash
+kubectl get bootcoperatorconfigs
+```
+
+If one exists, edit it. Otherwise, prepare `operator-config.yaml` using
+the [configuration example](operations/configuration.md) and apply it.
+
+```bash
+kubectl apply -f operator-config.yaml
+```
 
 The controller and daemon read the configuration on their first startup.
 Later configuration edits still require restarting the affected workloads. If
@@ -92,9 +77,9 @@ Override the repository and tag to use a different image:
 
 ```bash
 helm install bootc-operator ./chart/bootc-operator \
-  --create-namespace --namespace bootc-operator \
+  --namespace bootc-operator \
   --set image.repository=my-registry.example.com/bootc-operator \
-  --set image.tag=v0.2.0
+  --set image.tag=dev
 ```
 
 ## Image pull policy
@@ -105,7 +90,7 @@ override it:
 
 ```bash
 helm install bootc-operator ./chart/bootc-operator \
-  --create-namespace --namespace bootc-operator \
+  --namespace bootc-operator \
   --set image.pullPolicy=Always
 ```
 
@@ -116,8 +101,6 @@ pass it to the chart. The secret must be in the same namespace as the
 release:
 
 ```bash
-kubectl create namespace bootc-operator
-
 kubectl create secret docker-registry my-pull-secret \
   --namespace bootc-operator \
   --docker-server=my-registry.example.com \
@@ -127,7 +110,7 @@ kubectl create secret docker-registry my-pull-secret \
 helm install bootc-operator ./chart/bootc-operator \
   --namespace bootc-operator \
   --set image.repository=my-registry.example.com/bootc-operator \
-  --set image.tag=v0.2.0 \
+  --set image.tag=dev \
   --set image.pullPolicy=Always \
   --set-json 'imagePullSecrets=[{"name":"my-pull-secret"}]'
 ```
@@ -169,42 +152,50 @@ for CR overrides and CLI fallback, including restricting access to the operator 
 
 ## Upgrade
 
-```bash
-helm upgrade bootc-operator oci://ghcr.io/bootc-dev/bootc-operator/charts/bootc-operator \
-  --version <version> --namespace bootc-operator
-```
+> **Warning** These commands assume separate releases. If your operator
+> release still owns the CRDs, a direct upgrade can delete the CRDs and
+> all their instances.
 
-Replace `<version>` with the chart version (e.g. `0.2.0`). The CRD
-sub-chart is upgraded automatically.
-
-If you installed CRDs separately, upgrade their release first, then upgrade the
-operator with `--set crds.install=false`. Use the same target chart version for
-both commands:
+Upgrade the CRDs first. Use the same target version for both charts.
 
 ```bash
-helm upgrade bootc-operator-crds oci://ghcr.io/bootc-dev/bootc-operator/charts/bootc-operator-crds \
-  --version <version> --namespace bootc-operator
-helm upgrade bootc-operator oci://ghcr.io/bootc-dev/bootc-operator/charts/bootc-operator \
-  --version <version> --namespace bootc-operator --set crds.install=false
+CHART_VERSION=X.Y.Z
+CHARTS=oci://ghcr.io/bootc-dev/bootc-operator/charts
+helm upgrade bootc-operator-crds "$CHARTS/bootc-operator-crds" \
+  --version "$CHART_VERSION" --namespace bootc-operator --wait
+helm upgrade bootc-operator "$CHARTS/bootc-operator" \
+  --version "$CHART_VERSION" --namespace bootc-operator
 ```
 
 ## Uninstall
+
+If you plan to remove **both** releases, delete your `BootcNodePool`
+resources and wait for deletion to finish while the controller is still
+running. It must clean up managed nodes and remove each pool's finalizer.
+
+Uninstall the operator. With separate releases, this command preserves
+the CRDs and all remaining instances.
 
 ```bash
 helm uninstall bootc-operator --namespace bootc-operator
 ```
 
-> **Warning**: uninstalling the chart also removes the CRDs and all
-> their instances cluster-wide, including administrator-owned
-> `BootcOperatorConfig` settings. This applies when the CRD dependency is enabled
-> (the default). With separate releases, uninstalling only `bootc-operator`
-> preserves the CRDs and configuration. Uninstalling `bootc-operator-crds`
-> deletes the CRDs and all their instances.
+Keep the namespace while the CRD release exists. Helm stores the release
+records there.
 
-The controller creates the `bootc-pull-secrets` Secret in the release
-namespace, which Helm does not track, and `helm uninstall` does not
-delete the namespace created by `--create-namespace`. Delete the namespace
-to remove that Secret, along with any pull secrets created there:
+> **Warning** Uninstalling `bootc-operator-crds` deletes all `BootcNodePool`,
+> `BootcNode` and `BootcOperatorConfig` instances across the cluster.
+
+Only run the following command if you also intend to remove the APIs
+and their data.
+
+```bash
+helm uninstall bootc-operator-crds --namespace bootc-operator
+```
+
+After removing both releases, you can delete the namespace if nothing else
+uses it. This also removes the controller-created `bootc-pull-secrets`
+Secret and any pull secrets you created there.
 
 ```bash
 kubectl delete namespace bootc-operator
@@ -224,7 +215,6 @@ make helm
 
 | Key | Default | Description |
 |-----|---------|-------------|
-| `crds.install` | `true` | Install the CRD sub-chart |
 | `image.repository` | `ghcr.io/bootc-dev/bootc-operator` | Operator image repository |
 | `image.tag` | `""` (uses `appVersion`) | Operator image tag |
 | `image.pullPolicy` | not set | Kubernetes image pull policy |
