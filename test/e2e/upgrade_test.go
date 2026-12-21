@@ -30,7 +30,10 @@ import (
 	testutil "github.com/bootc-dev/bootc-operator/test/util"
 )
 
-const helmReleaseName = "bootc-operator"
+const (
+	helmReleaseName     = "bootc-operator"
+	helmCRDsReleaseName = helmReleaseName + "-crds"
+)
 
 var operatorCRDNames = []string{
 	"bootcnodepools.node.bootc.dev",
@@ -99,7 +102,7 @@ func TestOperatorUpgrade(t *testing.T) {
 	t.Cleanup(func() {
 		t.Logf("Restoring operator to current version...")
 		helmUpgradeOperator(t, chartPath, currentImg, extraArgs, pullSecretNamespaces)
-		waitForOperatorConfigCRD(t, g, ctx, env.Client)
+		waitForOperatorCRDs(t, g, ctx, env.Client)
 		g.Expect(restoreOperatorConfig(ctx, env.Client, originalConfig)).To(Succeed(),
 			"restore administrator-owned operator configuration")
 		restartOperator(t)
@@ -129,7 +132,7 @@ func TestOperatorUpgrade(t *testing.T) {
 
 	// Phase 3: Upgrade via Helm to the current version.
 	helmUpgradeOperator(t, chartPath, currentImg, extraArgs, pullSecretNamespaces)
-	waitForOperatorConfigCRD(t, g, ctx, env.Client)
+	waitForOperatorCRDs(t, g, ctx, env.Client)
 	config, err := readOperatorConfig(ctx, env.Client)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(config).To(BeNil(), "installation must not create a configuration instance")
@@ -197,13 +200,11 @@ func uninstallOperator(
 		"expected all custom resources to be deleted")
 
 	t.Logf("Uninstalling Helm releases...")
-	crdsRelease := helmReleaseName + "-crds"
-	hasCRDsRelease := helmReleaseExists(t, crdsRelease)
 	helmRun(t, "uninstall", helmReleaseName,
 		"--namespace", testutil.OperatorNamespaceName)
-	if hasCRDsRelease {
+	if helmReleaseExists(t, helmCRDsReleaseName) {
 		t.Logf("Uninstalling standalone CRDs release...")
-		helmRun(t, "uninstall", crdsRelease,
+		helmRun(t, "uninstall", helmCRDsReleaseName,
 			"--namespace", testutil.OperatorNamespaceName)
 	}
 
@@ -674,16 +675,18 @@ func restoreOperatorConfig(
 	return c.Update(ctx, current)
 }
 
-func waitForOperatorConfigCRD(t *testing.T, g Gomega, ctx context.Context, c client.Client) {
+func waitForOperatorCRDs(t *testing.T, g Gomega, ctx context.Context, c client.Client) {
 	t.Helper()
-	g.Eventually(func() ([]apiextensionsv1.CustomResourceDefinitionCondition, error) {
-		var crd apiextensionsv1.CustomResourceDefinition
-		err := c.Get(ctx, client.ObjectKey{Name: "bootcoperatorconfigs.node.bootc.dev"}, &crd)
-		return crd.Status.Conditions, err
-	}).WithTimeout(time.Minute).Should(ContainElement(And(
-		HaveField("Type", apiextensionsv1.Established),
-		HaveField("Status", apiextensionsv1.ConditionTrue),
-	)), "waiting for the operator configuration API to be established")
+	for _, name := range operatorCRDNames {
+		g.Eventually(func() ([]apiextensionsv1.CustomResourceDefinitionCondition, error) {
+			var crd apiextensionsv1.CustomResourceDefinition
+			err := c.Get(ctx, client.ObjectKey{Name: name}, &crd)
+			return crd.Status.Conditions, err
+		}).WithTimeout(time.Minute).Should(ContainElement(And(
+			HaveField("Type", apiextensionsv1.Established),
+			HaveField("Status", apiextensionsv1.ConditionTrue),
+		)), "waiting for %s to be established", name)
+	}
 }
 
 // Both components may have started with defaults before configuration was
