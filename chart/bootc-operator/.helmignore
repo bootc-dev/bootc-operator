@@ -4,3 +4,8 @@
 *.swp
 *.bak
 *.tmp
+# Earlier checkouts may still contain the bundled CRD chart.
+Chart.lock
+charts/bootc-operator-crds-*.tgz
+charts/bootc-operator-crds/
+crds/

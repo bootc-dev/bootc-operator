@@ -152,8 +152,6 @@ jobs:
 
           ./bin/yq -i ".version = \"${VERSION}\"" chart/bootc-operator/Chart.yaml
           ./bin/yq -i ".appVersion = \"${TAG}\"" chart/bootc-operator/Chart.yaml
-          ./bin/yq -i ".dependencies[0].version = \"${VERSION}\"" chart/bootc-operator/Chart.yaml
-          helm dependency build chart/bootc-operator
           helm package chart/bootc-operator
           helm push "bootc-operator-${VERSION}.tgz" oci://ghcr.io/${{ github.repository }}/charts
 

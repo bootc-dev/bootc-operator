@@ -303,13 +303,15 @@ deploy-bink: start-bink helm ## Deploy to a bink cluster (requires: buildimg).
 	$(MAKE) build-update-image
 	$(if $(RELEASED_OPERATOR_TAG),$(MAKE) push-released-operator-image)
 	podman push --tls-verify=false $(IMG) localhost:5000/bootc-operator-e2e:latest
-	helm dependency build ./chart/bootc-operator
+	helm upgrade --install bootc-operator-crds ./chart/bootc-operator-crds \
+		--kubeconfig $(abspath $(KUBECONFIG_BINK)) \
+		--create-namespace --namespace bootc-operator --wait
 	kubectl --kubeconfig $(KUBECONFIG_BINK) create namespace $(E2E_PULL_SECRET_NAMESPACE) \
 		--dry-run=client -o yaml | kubectl --kubeconfig $(KUBECONFIG_BINK) apply -f -
 	img="$(IMG_BINK)" && \
 	helm upgrade --install bootc-operator ./chart/bootc-operator \
 		--kubeconfig $(abspath $(KUBECONFIG_BINK)) \
-		--create-namespace --namespace bootc-operator \
+		--namespace bootc-operator \
 		--set-string image.repository="$${img%:*}" \
 		--set-string image.tag="$${img##*:}" \
 		--set-string image.pullPolicy=Always \

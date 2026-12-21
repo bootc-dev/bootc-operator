@@ -49,8 +49,6 @@ check() {
     [ -z "$got" ] || fail "ClusterRoles grant secrets access: [$got]"
 }
 
-"$HELM" dependency build "$CHART_DIR" >/dev/null
-
 check "$(render)" "" "$NS"
 # Duplicates and the release namespace itself must not produce extra RBAC.
 check "$(render --set "pullSecretNamespaces={team-a,$NS,team-b,team-a}")" \

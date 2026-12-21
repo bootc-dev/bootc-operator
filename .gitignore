@@ -6,7 +6,7 @@ docs/book/
 user-docs
 /install.yaml
 /operator-config.yaml
-# Helm dependency artifacts are built locally from the in-tree CRD chart.
+# Local artifacts left by older versions of the operator chart.
 chart/bootc-operator/crds/
 chart/bootc-operator/charts/
 chart/bootc-operator/Chart.lock
