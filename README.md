@@ -45,7 +45,10 @@ sysexts, etc. See the [PRD](docs/design/PRD.md) for more details and the
 
 ## Installation
 
-Deploy from the kustomize config:
+For [Helm installation](docs/src/helm.md), install the CRDs first and the
+operator second as separate releases.
+
+To deploy from the kustomize config, run the following command.
 
 ```shell
 kubectl apply -k https://github.com/bootc-dev/bootc-operator//config/default
