@@ -19,12 +19,11 @@ E2E_REGISTRY_USER ?= e2e-user
 E2E_REGISTRY_PASSWORD ?= e2e-password
 # Extra namespace deploy-bink allows pull secrets from (TestPullSecretNamespaces).
 E2E_PULL_SECRET_NAMESPACE ?= bootc-e2e-pull-secrets
-# Released operator for upgrade testing (TestOperatorUpgrade): the published
-# chart and the release tag, whose version without the leading "v" is the
-# chart version. The released image is the one the chart deploys. Override
-# RELEASED_OPERATOR_CHART for downstream charts.
+# TestOperatorUpgrade uses the release tag without the leading "v" for
+# both chart versions. Downstream can override the two OCI refs separately.
 RELEASED_OPERATOR_TAG ?= v0.2.2
 RELEASED_OPERATOR_CHART ?= oci://ghcr.io/bootc-dev/bootc-operator/charts/bootc-operator
+RELEASED_CRDS_CHART ?= oci://ghcr.io/bootc-dev/bootc-operator/charts/bootc-operator-crds
 IMG_BINK_RELEASED ?= registry.cluster.local:5000/bootc-operator-released:latest
 # YEAR defines the year value used for substituting the YEAR placeholder in the boilerplate header.
 YEAR ?= $(shell date +%Y)
@@ -148,6 +147,7 @@ e2e: ## Run e2e tests (requires: make deploy-bink). V=1 for verbose. RUN=<regex>
 		$(if $(RELEASED_OPERATOR_TAG),E2E_OPERATOR_RELEASE_TAG=$(RELEASED_OPERATOR_TAG)) \
 		$(if $(RELEASED_OPERATOR_TAG),E2E_OPERATOR_RELEASED_IMG=$(IMG_BINK_RELEASED)) \
 		$(if $(RELEASED_OPERATOR_CHART),E2E_OPERATOR_RELEASED_CHART=$(RELEASED_OPERATOR_CHART)) \
+		$(if $(RELEASED_CRDS_CHART),E2E_RELEASED_CRDS_CHART=$(RELEASED_CRDS_CHART)) \
 		go test -timeout 90m -count=1 -parallel 2 $(if $(V),-v) $(if $(RUN),-run '$(RUN)') .
 
 # EKS e2e settings
@@ -182,6 +182,7 @@ e2e-eks: helm ## Run e2e tests against EKS. V=1 for verbose. RUN=<regex> to filt
 		E2E_REGISTRY_PASSWORD="$(EKS_REGISTRY_PASSWORD)" \
 		$(if $(RELEASED_OPERATOR_TAG),E2E_OPERATOR_RELEASE_TAG=$(RELEASED_OPERATOR_TAG)) \
 		$(if $(RELEASED_OPERATOR_CHART),E2E_OPERATOR_RELEASED_CHART=$(RELEASED_OPERATOR_CHART)) \
+		$(if $(RELEASED_CRDS_CHART),E2E_RELEASED_CRDS_CHART=$(RELEASED_CRDS_CHART)) \
 		$(if $(EKS_IMAGE_PULL_SECRET),E2E_IMAGE_PULL_SECRET=$(EKS_IMAGE_PULL_SECRET)) \
 		E2E_NODE_PULL_SECRET="$(EKS_NODE_PULL_SECRET)" \
 		ARTIFACTS="$(ARTIFACTS)" \
