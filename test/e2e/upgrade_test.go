@@ -121,7 +121,7 @@ func TestOperatorUpgrade(t *testing.T) {
 	})
 
 	// Phase 1: Install the released APIs before starting the operator.
-	uninstallOperator(t, g, ctx, env)
+	uninstallOperator(t, g, ctx, env, originalConfig)
 	helmRun(t, "install", helmCRDsReleaseName, releasedCRDsChart,
 		"--version", releasedChartVersion,
 		"--namespace", testutil.OperatorNamespaceName, "--create-namespace", "--wait")
@@ -205,6 +205,7 @@ func uninstallOperator(
 	g Gomega,
 	ctx context.Context,
 	env *e2eutil.Env,
+	originalConfig *bootcv1alpha1.BootcOperatorConfig,
 ) {
 	t.Helper()
 
@@ -226,6 +227,20 @@ func uninstallOperator(
 	helmRun(t, "uninstall", helmReleaseName,
 		"--namespace", testutil.OperatorNamespaceName)
 	if helmReleaseExists(t, helmCRDsReleaseName) {
+		// Removing the workloads must leave the APIs and administrator's
+		// configuration intact until we explicitly remove the CRD release.
+		for _, name := range operatorCRDNames {
+			var crd apiextensionsv1.CustomResourceDefinition
+			g.Expect(env.Client.Get(ctx, client.ObjectKey{Name: name}, &crd)).To(Succeed())
+			g.Expect(crd.DeletionTimestamp).To(BeNil(), "operator uninstall deleted %s", name)
+		}
+		if originalConfig != nil {
+			cfg, err := readOperatorConfig(ctx, env.Client)
+			g.Expect(err).NotTo(HaveOccurred())
+			g.Expect(cfg).To(HaveField("UID", originalConfig.UID))
+			g.Expect(cfg.Spec).To(Equal(originalConfig.Spec))
+		}
+
 		t.Logf("Uninstalling standalone CRDs release...")
 		helmRun(t, "uninstall", helmCRDsReleaseName,
 			"--namespace", testutil.OperatorNamespaceName)
