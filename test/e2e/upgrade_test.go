@@ -41,10 +41,8 @@ var operatorCRDNames = []string{
 	"bootcoperatorconfigs.node.bootc.dev",
 }
 
-// TestOperatorUpgrade installs the released version of the operator
-// from its published Helm chart, verifies basic functionality, then
-// upgrades by running helm upgrade with the current chart and image and
-// verifies the operator still works.
+// TestOperatorUpgrade installs both published charts and upgrades them to
+// the local charts, verifying an existing pool and node before and after.
 func TestOperatorUpgrade(t *testing.T) {
 	e2eutil.Providers(t, "bink", "eks")
 	e2eutil.Disruptive(t, "uninstalls and reinstalls the operator and its CRDs")
@@ -59,6 +57,10 @@ func TestOperatorUpgrade(t *testing.T) {
 	releasedChart := os.Getenv("E2E_OPERATOR_RELEASED_CHART")
 	if releasedChart == "" {
 		t.Skip("E2E_OPERATOR_RELEASED_CHART not set")
+	}
+	releasedCRDsChart := os.Getenv("E2E_RELEASED_CRDS_CHART")
+	if releasedCRDsChart == "" {
+		t.Skip("E2E_RELEASED_CRDS_CHART not set")
 	}
 	releasedChartVersion := strings.TrimPrefix(releaseTag, "v")
 
@@ -79,7 +81,8 @@ func TestOperatorUpgrade(t *testing.T) {
 	env = e2eutil.New(t)
 
 	repoRoot := findRepoRoot(t)
-	chartPath := filepath.Join(repoRoot, "chart", "bootc-operator")
+	chartPath := filepath.Join(repoRoot, "chart", helmReleaseName)
+	crdsPath := filepath.Join(repoRoot, "chart", helmCRDsReleaseName)
 
 	// Capture the current operator image and extra args before we
 	// replace it.
@@ -98,11 +101,18 @@ func TestOperatorUpgrade(t *testing.T) {
 
 	originalConfig, err := readOperatorConfig(ctx, env.Client)
 	g.Expect(err).NotTo(HaveOccurred())
+	// Recovery also needs both releases if a published chart failed to install.
+	upgradeToCurrent := func() {
+		t.Helper()
+		helmRun(t, "upgrade", "--install", helmCRDsReleaseName, crdsPath,
+			"--namespace", testutil.OperatorNamespaceName)
+		waitForOperatorCRDs(t, g, ctx, env.Client)
+		helmUpgradeOperator(t, chartPath, currentImg, extraArgs, pullSecretNamespaces)
+	}
 	// Uninstall removes CRDs and their instances. Register recovery first.
 	t.Cleanup(func() {
 		t.Logf("Restoring operator to current version...")
-		helmUpgradeOperator(t, chartPath, currentImg, extraArgs, pullSecretNamespaces)
-		waitForOperatorCRDs(t, g, ctx, env.Client)
+		upgradeToCurrent()
 		g.Expect(restoreOperatorConfig(ctx, env.Client, originalConfig)).To(Succeed(),
 			"restore administrator-owned operator configuration")
 		restartOperator(t)
@@ -110,8 +120,11 @@ func TestOperatorUpgrade(t *testing.T) {
 		t.Logf("Operator restored")
 	})
 
-	// Phase 1: Replace the current operator with its published release chart.
+	// Phase 1: Install the released APIs before starting the operator.
 	uninstallOperator(t, g, ctx, env)
+	helmRun(t, "install", helmCRDsReleaseName, releasedCRDsChart,
+		"--version", releasedChartVersion,
+		"--namespace", testutil.OperatorNamespaceName, "--create-namespace", "--wait")
 	// The released image predates BootcOperatorConfig and needs bink's
 	// registry settings through its command-line flags.
 	releasedArgs := releasedControllerArgs(originalConfig, extraArgs)
@@ -128,11 +141,13 @@ func TestOperatorUpgrade(t *testing.T) {
 
 	testutil.WaitForNodeIdle(t, g, ctx, env.Client, nodeName, 3*time.Minute)
 
+	var originalNode bootcv1alpha1.BootcNode
+	nodeKey := client.ObjectKey{Name: nodeName}
+	g.Expect(env.Client.Get(ctx, nodeKey, &originalNode)).To(Succeed())
 	t.Logf("Node %q is Idle with released operator", nodeName)
 
 	// Phase 3: Upgrade via Helm to the current version.
-	helmUpgradeOperator(t, chartPath, currentImg, extraArgs, pullSecretNamespaces)
-	waitForOperatorCRDs(t, g, ctx, env.Client)
+	upgradeToCurrent()
 	config, err := readOperatorConfig(ctx, env.Client)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(config).To(BeNil(), "installation must not create a configuration instance")
@@ -149,6 +164,14 @@ func TestOperatorUpgrade(t *testing.T) {
 	testutil.WaitForNodeIdle(t, g, ctx, env.Client, nodeName, 3*time.Minute)
 	g.Eventually(fetchPoolStatus(ctx, env.Client, pool)).
 		Should(poolAllUpdated(1, env.NodeImageDigest()))
+
+	// A replacement with the same name can also report healthy status.
+	var currentPool bootcv1alpha1.BootcNodePool
+	g.Expect(env.Client.Get(ctx, client.ObjectKeyFromObject(pool), &currentPool)).To(Succeed())
+	g.Expect(currentPool.UID).To(Equal(pool.UID), "upgrade replaced BootcNodePool %s", pool.Name)
+	var currentNode bootcv1alpha1.BootcNode
+	g.Expect(env.Client.Get(ctx, nodeKey, &currentNode)).To(Succeed())
+	g.Expect(currentNode.UID).To(Equal(originalNode.UID), "upgrade replaced BootcNode %s", nodeName)
 
 	t.Logf("Pool and node survived the upgrade in expected state")
 
@@ -238,7 +261,8 @@ func helmInstallOperator(
 		"install", helmReleaseName, chartRef,
 		"--version", chartVersion,
 		"--namespace", testutil.OperatorNamespaceName,
-		"--create-namespace",
+		// The published v0.2.2 operator bundles the CRDs by default.
+		"--set", "crds.install=false",
 	}
 	args = append(args, helmImageArgs(t, img, extraArgs)...)
 	helmRun(t, args...)
@@ -258,6 +282,7 @@ func helmUpgradeOperator(
 	args := []string{
 		"upgrade", "--install", helmReleaseName, chartPath,
 		"--namespace", testutil.OperatorNamespaceName,
+		"--set", "crds.install=false",
 	}
 	args = append(args, helmImageArgs(t, img, extraArgs)...)
 	if len(pullSecretNamespaces) > 0 {
