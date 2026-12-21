@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Render the Helm chart with representative values and check the output.
+# Verify operator chart packaging and RBAC.
 # Run: make helm-test
 
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CHART_DIR="$REPO_ROOT/chart/bootc-operator"
+CRD_CHART_DIR="$REPO_ROOT/chart/bootc-operator-crds"
 HELM="${HELM:-helm}"
 YQ="${YQ:-yq}"
 NS=bootc-operator
@@ -48,6 +49,31 @@ check() {
         select(.rules | any_c(.resources | any_c(. == "secrets"))) | .metadata.name')
     [ -z "$got" ] || fail "ClusterRoles grant secrets access: [$got]"
 }
+
+check_chart_separation() (
+    # A local dependency build from an older checkout can leave a subchart
+    # in charts/. Helm loads such archives even without a declared dependency.
+    tmp=$(mktemp -d)
+    trap 'rm -rf -- "$tmp"' EXIT
+    cp -R "$CHART_DIR" "$tmp/operator"
+    mkdir -p "$tmp/operator/charts"
+    "$HELM" package "$CRD_CHART_DIR" -d "$tmp/operator/charts" >/dev/null
+    "$HELM" package "$tmp/operator" -d "$tmp" >/dev/null
+
+    version=$("$YQ" '.version' "$CHART_DIR/Chart.yaml")
+    archive="$tmp/bootc-operator-$version.tgz"
+    files=$(tar -tzf "$archive")
+    [[ "$files" != *"/charts/bootc-operator-crds/"* ]] || fail "operator package contains the CRD chart"
+
+    for chart in "$CHART_DIR" "$archive"; do
+        kinds=$("$HELM" template test "$chart" --kube-version 1.34.0 --include-crds |
+            "$YQ" -N '.kind | select(. == "CustomResourceDefinition" or . == "Deployment" or . == "DaemonSet")' |
+            sort)
+        [ "$kinds" = $'DaemonSet\nDeployment' ] || fail "unexpected workloads or CRDs in $chart: [$kinds]"
+    done
+)
+
+check_chart_separation
 
 check "$(render)" "" "$NS"
 # Duplicates and the release namespace itself must not produce extra RBAC.
