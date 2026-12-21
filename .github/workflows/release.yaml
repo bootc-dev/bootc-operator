@@ -173,10 +173,17 @@ jobs:
               "${GITHUB_REPOSITORY}" "${TAG}"
             printf '\n'
             printf '### Helm\n\n'
+            printf 'For new installations, install the CRDs before the operator.\n\n'
+            printf '> **Warning** If your operator release owns the CRDs, a direct upgrade can delete them and their instances. '
+            printf 'See the [Helm guide](https://github.com/%s/blob/%s/docs/src/helm.md#upgrade).\n\n' \
+              "${GITHUB_REPOSITORY}" "${TAG}"
             printf '```bash\n'
+            printf 'helm install bootc-operator-crds oci://ghcr.io/%s/charts/bootc-operator-crds --version %s \\\n' \
+              "${GITHUB_REPOSITORY}" "${TAG#v}"
+            printf '  --create-namespace --namespace bootc-operator --wait\n'
             printf 'helm install bootc-operator oci://ghcr.io/%s/charts/bootc-operator --version %s \\\n' \
               "${GITHUB_REPOSITORY}" "${TAG#v}"
-            printf '  --create-namespace --namespace bootc-operator\n'
+            printf '  --namespace bootc-operator\n'
             printf '```\n'
           } > notes.md
           gh release create "${TAG}" \
