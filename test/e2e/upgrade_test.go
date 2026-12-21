@@ -199,7 +199,7 @@ func TestOperatorUpgrade(t *testing.T) {
 
 // uninstallOperator removes the operator. Custom resources are deleted
 // first while the operator is still running so it can handle finalizer
-// removal. The test also removes a standalone CRD release if present.
+// removal. Uninstall the CRD release last.
 func uninstallOperator(
 	t *testing.T,
 	g Gomega,
@@ -226,25 +226,27 @@ func uninstallOperator(
 	t.Logf("Uninstalling Helm releases...")
 	helmRun(t, "uninstall", helmReleaseName,
 		"--namespace", testutil.OperatorNamespaceName)
-	if helmReleaseExists(t, helmCRDsReleaseName) {
-		// Removing the workloads must leave the APIs and administrator's
-		// configuration intact until we explicitly remove the CRD release.
-		for _, name := range operatorCRDNames {
-			var crd apiextensionsv1.CustomResourceDefinition
-			g.Expect(env.Client.Get(ctx, client.ObjectKey{Name: name}, &crd)).To(Succeed())
-			g.Expect(crd.DeletionTimestamp).To(BeNil(), "operator uninstall deleted %s", name)
-		}
-		if originalConfig != nil {
-			cfg, err := readOperatorConfig(ctx, env.Client)
-			g.Expect(err).NotTo(HaveOccurred())
-			g.Expect(cfg).To(HaveField("UID", originalConfig.UID))
-			g.Expect(cfg.Spec).To(Equal(originalConfig.Spec))
-		}
 
-		t.Logf("Uninstalling standalone CRDs release...")
-		helmRun(t, "uninstall", helmCRDsReleaseName,
-			"--namespace", testutil.OperatorNamespaceName)
+	// Removing the workloads must leave the APIs and administrator's
+	// configuration intact until we explicitly remove the CRD release.
+	for _, name := range operatorCRDNames {
+		var crd apiextensionsv1.CustomResourceDefinition
+		g.Expect(env.Client.Get(ctx, client.ObjectKey{Name: name}, &crd)).To(Succeed())
+		g.Expect(crd.DeletionTimestamp).To(BeNil(), "operator uninstall deleted %s", name)
+		g.Expect(crd.Annotations).
+			To(HaveKeyWithValue("meta.helm.sh/release-name", helmCRDsReleaseName),
+				"unexpected Helm owner for %s", name)
 	}
+	if originalConfig != nil {
+		cfg, err := readOperatorConfig(ctx, env.Client)
+		g.Expect(err).NotTo(HaveOccurred())
+		g.Expect(cfg).To(HaveField("UID", originalConfig.UID))
+		g.Expect(cfg.Spec).To(Equal(originalConfig.Spec))
+	}
+
+	t.Logf("Uninstalling standalone CRDs release...")
+	helmRun(t, "uninstall", helmCRDsReleaseName,
+		"--namespace", testutil.OperatorNamespaceName)
 
 	g.Eventually(func(g Gomega) {
 		var d appsv1.Deployment
@@ -293,11 +295,9 @@ func helmUpgradeOperator(
 	extraArgs, pullSecretNamespaces []string,
 ) {
 	t.Helper()
-	helmRun(t, "dependency", "build", chartPath)
 	args := []string{
 		"upgrade", "--install", helmReleaseName, chartPath,
 		"--namespace", testutil.OperatorNamespaceName,
-		"--set", "crds.install=false",
 	}
 	args = append(args, helmImageArgs(t, img, extraArgs)...)
 	if len(pullSecretNamespaces) > 0 {
@@ -336,28 +336,6 @@ func helmImageArgs(t *testing.T, img string, extraArgs []string) []string {
 		args = append(args, "--set-json", "controller.extraArgs="+string(j))
 	}
 	return args
-}
-
-// helmReleaseExists returns true if the named Helm release exists in
-// the operator namespace. Any error other than "release: not found"
-// fails the test.
-func helmReleaseExists(t *testing.T, name string) bool {
-	t.Helper()
-	args := []string{"status", name,
-		"--namespace", testutil.OperatorNamespaceName}
-	if kc := os.Getenv("KUBECONFIG"); kc != "" {
-		args = append([]string{"--kubeconfig", kc}, args...)
-	}
-	cmd := exec.Command("helm", args...)
-	out, err := cmd.CombinedOutput()
-	if err == nil {
-		return true
-	}
-	if strings.Contains(string(out), "release: not found") {
-		return false
-	}
-	t.Fatalf("helm status %s failed: %v\n%s", name, err, out)
-	return false
 }
 
 // helmRun executes a helm command, adding --kubeconfig if set.
