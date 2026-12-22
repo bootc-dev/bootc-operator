@@ -125,6 +125,17 @@ func (r *BootcNodePoolReconciler) driveRollout(
 		}
 	}
 
+	// Redeploy needs bootc to switch to an image that is already deployed.
+	// Nodes that can not do it refuse the update, so they never reach Staged
+	// and no slot has to be held back: just say why they are degraded.
+	if effectiveDeployedImagePolicy(pool) == bootcv1alpha1.DeployedImagePolicyStrategyRedeploy {
+		lacking := nodesCannotRedeploy(ownedBootcNodes, pool.Status.TargetDigest)
+		if len(lacking) > 0 {
+			setPoolDegraded(pool, bootcv1alpha1.PoolRedeployUnsupported,
+				fmt.Sprintf(redeployUnsupportedMsg, strings.Join(lacking, ", ")))
+		}
+	}
+
 	// Free reboot slots for nodes that have successfully rebooted into
 	// the desired image. This runs before computing available slots so
 	// that freed capacity is immediately usable for new candidates.

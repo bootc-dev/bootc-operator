@@ -350,3 +350,247 @@ func TestSetPoolDegradedPrecedenceSoftRebootUnsupported(t *testing.T) {
 		})
 	}
 }
+
+func TestNodesCannotRedeploy(t *testing.T) {
+	withRollback := func(bn *bootcv1alpha1.BootcNode, digest string) *bootcv1alpha1.BootcNode {
+		bn.Status.Rollback = &bootcv1alpha1.ImageInfo{
+			Image:       "quay.io/example/myos@" + digest,
+			ImageDigest: digest,
+		}
+		return bn
+	}
+	withStaged := func(bn *bootcv1alpha1.BootcNode, digest string) *bootcv1alpha1.BootcNode {
+		bn.Status.Staged = &bootcv1alpha1.ImageInfo{
+			Image:       "quay.io/example/myos@" + digest,
+			ImageDigest: digest,
+		}
+		return bn
+	}
+
+	withBooted := func(bn *bootcv1alpha1.BootcNode, digest string) *bootcv1alpha1.BootcNode {
+		bn.Status.Booted = &bootcv1alpha1.ImageInfo{
+			Image:       "quay.io/example/myos@" + digest,
+			ImageDigest: digest,
+		}
+		return bn
+	}
+
+	nodes := map[string]*bootcv1alpha1.BootcNode{
+		// The refusing node is Degraded: it must still be listed.
+		"a-composefs": withRollback(featureNode("a-composefs", 1, true), testDigestB),
+		"b-ostree": withRollback(
+			featureNode("b-ostree", 1, false, bootcv1alpha1.BootcFeatureRedeployDeployedImage),
+			testDigestB,
+		),
+		"c-other-rollback": withRollback(featureNode("c-other-rollback", 1, false), testDigestC),
+		"d-no-rollback":    featureNode("d-no-rollback", 1, false),
+		"e-unreported":     withRollback(featureNode("e-unreported", 0, false), testDigestB),
+		"f-staged": withStaged(
+			withRollback(featureNode("f-staged", 1, false), testDigestB),
+			testDigestB,
+		),
+		"g-old-bootc": withRollback(featureNode("g-old-bootc", 1, false), testDigestB),
+		"h-booted": withBooted(
+			withRollback(featureNode("h-booted", 1, false), testDigestB),
+			testDigestB,
+		),
+	}
+
+	tests := []struct {
+		name   string
+		digest string
+		want   []string
+	}{
+		{
+			name:   "target is the rollback entry",
+			digest: testDigestB,
+			want:   []string{"a-composefs", "g-old-bootc"},
+		},
+		{
+			name:   "target is another rollback entry",
+			digest: testDigestC,
+			want:   []string{"c-other-rollback"},
+		},
+		{name: "target is deployed nowhere", digest: testDigestA},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			g.Expect(nodesCannotRedeploy(nodes, tt.digest)).To(Equal(tt.want))
+		})
+	}
+}
+
+func TestRedeployUnsupportedDegradesPool(t *testing.T) {
+	g := NewWithT(t)
+	g.SetDefaultEventuallyTimeout(pollTimeout)
+	g.SetDefaultEventuallyPollingInterval(pollInterval)
+	ctx := context.Background()
+
+	const poolName = "redeploy-unsupported"
+	node := testutil.NewK8sNode("redeploy-composefs", testutil.WorkerLabels())
+	g.Expect(k8sClient.Create(ctx, node)).To(Succeed())
+	t.Cleanup(func() {
+		_ = k8sClient.Delete(ctx, node)
+	})
+
+	pool := testutil.NewPool(poolName, testImageDigestRefB,
+		testutil.WithWorkerSelector(),
+		testutil.WithDeployedImagePolicy(bootcv1alpha1.DeployedImagePolicyStrategyRedeploy),
+	)
+	g.Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+	t.Cleanup(func() {
+		_ = k8sClient.Delete(ctx, pool)
+	})
+
+	g.Eventually(func() error {
+		return k8sClient.Get(ctx, client.ObjectKey{Name: node.Name}, &bootcv1alpha1.BootcNode{})
+	}).Should(Succeed())
+
+	// The node booted A and still has the target B as its rollback entry.
+	// Its daemon has refused the update and reports Degraded.
+	simulateDaemonFeatures(g, ctx, node.Name, true)
+	simulateDaemonStatus(g, ctx, node.Name, testDigestA, bootcv1alpha1.NodeReasonIdle)
+	simulateDaemonRollbackEntry(g, ctx, node.Name, testDigestB)
+	simulateDaemonDegraded(g, ctx, node.Name, testDigestA)
+
+	poolConditions := func() ([]metav1.Condition, error) {
+		var p bootcv1alpha1.BootcNodePool
+		err := k8sClient.Get(ctx, client.ObjectKey{Name: poolName}, &p)
+		return p.Status.Conditions, err
+	}
+	g.Eventually(poolConditions).Should(ContainElement(And(
+		HaveField("Type", bootcv1alpha1.PoolDegraded),
+		HaveField("Status", metav1.ConditionTrue),
+		HaveField("Reason", bootcv1alpha1.PoolRedeployUnsupported),
+		HaveField("Message", ContainSubstring(node.Name)),
+	)))
+	g.Consistently(func() (map[string]string, error) {
+		var bn bootcv1alpha1.BootcNode
+		err := k8sClient.Get(ctx, client.ObjectKey{Name: node.Name}, &bn)
+		return bn.Annotations, err
+	}, time.Second).ShouldNot(HaveKey(bootcv1alpha1.AnnotationInRebootSlot))
+
+	// The condition clears once the daemon reports the feature.
+	simulateDaemonFeatures(g, ctx, node.Name, true, bootcv1alpha1.BootcFeatureRedeployDeployedImage)
+	simulateDaemonStatus(g, ctx, node.Name, testDigestA, bootcv1alpha1.NodeReasonStaged)
+	g.Eventually(poolConditions).Should(ContainElement(And(
+		HaveField("Type", bootcv1alpha1.PoolDegraded),
+		HaveField("Status", metav1.ConditionFalse),
+	)))
+}
+
+func TestRollbackPolicyIgnoresMissingRedeploy(t *testing.T) {
+	g := NewWithT(t)
+	g.SetDefaultEventuallyTimeout(pollTimeout)
+	g.SetDefaultEventuallyPollingInterval(pollInterval)
+	ctx := context.Background()
+
+	const poolName = "rollback-policy-composefs"
+	node := testutil.NewK8sNode("rollback-composefs", testutil.WorkerLabels())
+	g.Expect(k8sClient.Create(ctx, node)).To(Succeed())
+	t.Cleanup(func() {
+		_ = k8sClient.Delete(ctx, node)
+	})
+
+	// No rollout section: the default policy, Rollback, applies.
+	pool := testutil.NewPool(poolName, testImageDigestRefB, testutil.WithWorkerSelector())
+	g.Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+	t.Cleanup(func() {
+		_ = k8sClient.Delete(ctx, pool)
+	})
+
+	g.Eventually(func() error {
+		return k8sClient.Get(ctx, client.ObjectKey{Name: node.Name}, &bootcv1alpha1.BootcNode{})
+	}).Should(Succeed())
+	simulateDaemonFeatures(g, ctx, node.Name, true)
+	simulateDaemonRollbackEntry(g, ctx, node.Name, testDigestB)
+	simulateDaemonStatus(g, ctx, node.Name, testDigestA, bootcv1alpha1.NodeReasonStaged)
+
+	// The node can roll back: it gets a slot and the pool is not degraded.
+	g.Eventually(func() (map[string]string, error) {
+		var bn bootcv1alpha1.BootcNode
+		err := k8sClient.Get(ctx, client.ObjectKey{Name: node.Name}, &bn)
+		return bn.Annotations, err
+	}).Should(HaveKey(bootcv1alpha1.AnnotationInRebootSlot))
+	g.Consistently(func() ([]metav1.Condition, error) {
+		var p bootcv1alpha1.BootcNodePool
+		err := k8sClient.Get(ctx, client.ObjectKey{Name: poolName}, &p)
+		return p.Status.Conditions, err
+	}, time.Second).ShouldNot(ContainElement(
+		HaveField("Reason", bootcv1alpha1.PoolRedeployUnsupported)))
+}
+
+func TestSetPoolDegradedPrecedenceRedeployUnsupported(t *testing.T) {
+	tests := []struct {
+		name  string
+		first string
+		then  string
+		want  string
+	}{
+		{
+			name:  "outranks node degraded",
+			first: bootcv1alpha1.PoolNodeDegraded,
+			then:  bootcv1alpha1.PoolRedeployUnsupported,
+			want:  bootcv1alpha1.PoolRedeployUnsupported,
+		},
+		{
+			name:  "outranks soft reboot unsupported",
+			first: bootcv1alpha1.PoolSoftRebootUnsupported,
+			then:  bootcv1alpha1.PoolRedeployUnsupported,
+			want:  bootcv1alpha1.PoolRedeployUnsupported,
+		},
+		{
+			name:  "node degraded does not override it",
+			first: bootcv1alpha1.PoolRedeployUnsupported,
+			then:  bootcv1alpha1.PoolNodeDegraded,
+			want:  bootcv1alpha1.PoolRedeployUnsupported,
+		},
+		{
+			name:  "secret error outranks it",
+			first: bootcv1alpha1.PoolRedeployUnsupported,
+			then:  bootcv1alpha1.PoolSecretError,
+			want:  bootcv1alpha1.PoolSecretError,
+		},
+		{
+			name:  "node conflict outranks it",
+			first: bootcv1alpha1.PoolRedeployUnsupported,
+			then:  bootcv1alpha1.PoolNodeConflict,
+			want:  bootcv1alpha1.PoolNodeConflict,
+		},
+		{
+			name:  "rollout halted outranks it",
+			first: bootcv1alpha1.PoolRedeployUnsupported,
+			then:  bootcv1alpha1.PoolRolloutHalted,
+			want:  bootcv1alpha1.PoolRolloutHalted,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			pool := &bootcv1alpha1.BootcNodePool{}
+			setPoolDegraded(pool, tt.first, "first")
+			setPoolDegraded(pool, tt.then, "then")
+			g.Expect(pool.Status.Conditions).To(ContainElement(And(
+				HaveField("Type", bootcv1alpha1.PoolDegraded),
+				HaveField("Reason", tt.want),
+			)))
+		})
+	}
+}
+
+// simulateDaemonRollbackEntry writes the rollback entry a daemon would report.
+func simulateDaemonRollbackEntry(g Gomega, ctx context.Context, nodeName, digest string) {
+	g.Expect(retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var bn bootcv1alpha1.BootcNode
+		if err := k8sClient.Get(ctx, client.ObjectKey{Name: nodeName}, &bn); err != nil {
+			return err
+		}
+		bn.Status.Rollback = &bootcv1alpha1.ImageInfo{
+			Image:       "quay.io/example/myos@" + digest,
+			ImageDigest: digest,
+		}
+		return k8sClient.Status().Update(ctx, &bn)
+	})).To(Succeed())
+}

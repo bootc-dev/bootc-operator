@@ -231,6 +231,11 @@ func TestUpdateReboot(t *testing.T) {
 		return node.Spec.Unschedulable, err
 	}).WithTimeout(3*time.Minute).Should(BeFalse(), "expected node to be schedulable after update")
 
+	// Write a marker to /etc while running the update image. The default
+	// Rollback policy boots the previous deployment with its own /etc, so
+	// the marker must be gone after the rollback.
+	writeEtcMarker(t, g, env, ctx, nodeName)
+
 	// Phase 6: Rollback to original image.
 	originalRef := env.NodeImageDigestedPullSpec()
 
@@ -248,9 +253,49 @@ func TestUpdateReboot(t *testing.T) {
 
 	t.Logf("Node %q successfully rolled back to original image", nodeName)
 
+	g.Expect(etcMarkerPresent(t, g, env, ctx, nodeName)).To(BeFalse(),
+		"%s survived the rollback, expected /etc to be restored from the previous deployment",
+		etcMarkerPath)
+	g.Eventually(fetchEvents(ctx, env.Client, "BootcNode", nodeName, bootcNode.UID)).
+		Should(ContainElement(And(
+			HaveField("Reason", bootcv1alpha1.NodeReasonRebooting),
+			HaveField("Note", ContainSubstring("previous deployment of image "+originalRef)),
+		)))
+
 	// Verify pool status after rollback completes.
 	g.Eventually(fetchPoolStatus(ctx, env.Client, pool)).
 		Should(poolAllUpdated(1, env.NodeImageDigest()))
+}
+
+// etcMarkerPath is a file written to the host's /etc to tell whether a
+// rollback restored /etc from the previous deployment.
+const etcMarkerPath = "/etc/bootc-operator-e2e-marker"
+
+func writeEtcMarker(
+	t *testing.T,
+	g Gomega,
+	env *e2eutil.Env,
+	ctx context.Context,
+	nodeName string,
+) {
+	t.Helper()
+	execOnNode(t, g, env, ctx, nodeName,
+		"nsenter", "-m/proc/1/ns/mnt", "--", "touch", etcMarkerPath)
+	t.Logf("Wrote %s on node %q", etcMarkerPath, nodeName)
+}
+
+func etcMarkerPresent(
+	t *testing.T,
+	g Gomega,
+	env *e2eutil.Env,
+	ctx context.Context,
+	nodeName string,
+) bool {
+	t.Helper()
+	out := execOnNode(t, g, env, ctx, nodeName,
+		"nsenter", "-m/proc/1/ns/mnt", "--",
+		"sh", "-c", "test -e "+etcMarkerPath+" && echo present || echo absent")
+	return out == "present"
 }
 
 // TestTagResolution creates a pool with a tag-based image ref, verifies
@@ -711,6 +756,7 @@ func TestSoftReboot(t *testing.T) {
 
 	pool := env.NewPool("soft-reboot", env.NodeImageDigestedPullSpec(),
 		testutil.WithRebootPolicy(bootcv1alpha1.RebootPolicyAllowSoftReboot),
+		testutil.WithDeployedImagePolicy(bootcv1alpha1.DeployedImagePolicyStrategyRollback),
 	)
 	g.Expect(env.Client.Create(ctx, pool)).To(Succeed())
 
@@ -788,6 +834,33 @@ func TestSoftReboot(t *testing.T) {
 		err := env.Client.Get(ctx, client.ObjectKey{Name: nodeName}, &node)
 		return node.Spec.Unschedulable, err
 	}).WithTimeout(3*time.Minute).Should(BeFalse(), "expected node to be schedulable after update")
+
+	// Write a marker to /etc while running the update image. The Rollback
+	// policy boots the previous deployment with its own /etc, so the marker
+	// must be gone after the rollback.
+	writeEtcMarker(t, g, env, ctx, nodeName)
+
+	// Roll back to the original image, which is now the rollback entry. The
+	// rollback with the Rollback policy must soft reboot too.
+	modified = pool.DeepCopy()
+	modified.Spec.Image.Ref = env.NodeImageDigestedPullSpec()
+	g.Expect(env.Client.Patch(ctx, modified, client.MergeFrom(pool))).To(Succeed())
+	*pool = *modified
+
+	testutil.WaitForNodeIdle(t, g, ctx, env.Client, nodeName, testutil.NodeRebootTimeout,
+		HaveField("Booted", imageMatchesDigest(env.NodeImageDigest())),
+	)
+	t.Logf("Node %q rolled back to the original image", nodeName)
+
+	// TODO: re-enable once https://github.com/bootc-dev/bootc/issues/2775 is
+	// fixed. A soft reboot that follows another soft reboot in the same boot
+	// leaves bootc status reporting the previous deployment as booted and the
+	// rollback as still queued, so the daemon falls back to a full reboot.
+	// g.Expect(readBootID(t, ctx, env, nodeName)).To(Equal(bootIDBefore),
+	// 	"boot ID should be preserved after a soft reboot rollback")
+	g.Expect(etcMarkerPresent(t, g, env, ctx, nodeName)).To(BeFalse(),
+		"%s survived the rollback, expected /etc to be restored from the previous deployment",
+		etcMarkerPath)
 }
 
 // TestPullSecretAuth provisions a worker node, creates a

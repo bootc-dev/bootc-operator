@@ -17,6 +17,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
 	bootcv1alpha1 "github.com/bootc-dev/bootc-operator/api/v1alpha1"
+	"github.com/bootc-dev/bootc-operator/internal/image"
 )
 
 const (
@@ -108,19 +109,43 @@ func (n nodeStagingNote) Note() string {
 	return fmt.Sprintf("Staging image %s", n.Image)
 }
 
+// rollbackEtcWarning is appended to the notes of a rollback to the previous
+// deployment, which restores /etc from that deployment.
+const rollbackEtcWarning = "; /etc is restored from it, so changes to /etc since " +
+	"the update are lost"
+
 type nodeStagedNote struct {
 	Image string
+	// Rollback means the image is the previous deployment, which is booted
+	// again with bootc rollback instead of being staged.
+	Rollback bool
 }
 
 func (n nodeStagedNote) Note() string {
+	if n.Rollback {
+		return fmt.Sprintf(
+			"Previous deployment of image %s is awaiting reboot%s",
+			n.Image,
+			rollbackEtcWarning,
+		)
+	}
 	return fmt.Sprintf("Image %s is staged and awaiting reboot", n.Image)
 }
 
 type nodeRebootingNote struct {
 	Image string
+	// Rollback means the node boots the previous deployment of the image.
+	Rollback bool
 }
 
 func (n nodeRebootingNote) Note() string {
+	if n.Rollback {
+		return fmt.Sprintf(
+			"Rebooting into the previous deployment of image %s%s",
+			n.Image,
+			rollbackEtcWarning,
+		)
+	}
 	return fmt.Sprintf("Rebooting into image %s", n.Image)
 }
 
@@ -328,14 +353,27 @@ func nodeEvent(
 	case bootcv1alpha1.NodeReasonStaged:
 		return observation,
 			bootcv1alpha1.NodeReasonStaged,
-			nodeStagedNote{Image: node.Spec.DesiredImage}
+			nodeStagedNote{Image: node.Spec.DesiredImage, Rollback: rollsBack(node)}
 	case bootcv1alpha1.NodeReasonRebooting:
 		return observation,
 			bootcv1alpha1.NodeReasonRebooting,
-			nodeRebootingNote{Image: node.Spec.DesiredImage}
+			nodeRebootingNote{Image: node.Spec.DesiredImage, Rollback: rollsBack(node)}
 	default:
 		return observation, "", nil
 	}
+}
+
+// rollsBack reports whether the node reaches its desired image with bootc
+// rollback, as the daemon does: the policy is Rollback (the default, also when
+// empty) and the image is the node's rollback entry and not staged.
+func rollsBack(node *bootcv1alpha1.BootcNode) bool {
+	if node.Spec.DeployedImagePolicy == bootcv1alpha1.DeployedImagePolicyStrategyRedeploy {
+		return false
+	}
+	_, digest, ok := strings.Cut(node.Spec.DesiredImage, "@")
+	return ok &&
+		image.InfoMatchesDigest(node.Status.Rollback, digest) &&
+		!image.InfoMatchesDigest(node.Status.Staged, digest)
 }
 
 // isActiveObservation reports whether a persisted observation represents a node
