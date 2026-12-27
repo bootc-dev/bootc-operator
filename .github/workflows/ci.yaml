@@ -8,7 +8,7 @@ on:
     branches: [main, release-*]
 
 env:
-  BINK_COMMIT: 7b23a3fb23f8ab88722be046b20c657975276f84
+  BINK_COMMIT: 6bd3358cc2a463ff13327258a90458e7d985f9ff
 
 permissions:
   contents: read
@@ -65,7 +65,7 @@ jobs:
   build-bink:
     uses: $/.github/workflows/build-bink.yaml
     with:
-      bink-commit: 7b23a3fb23f8ab88722be046b20c657975276f84
+      bink-commit: 6bd3358cc2a463ff13327258a90458e7d985f9ff
 
   build-operator:
     uses: $/.github/workflows/build-operator.yaml
