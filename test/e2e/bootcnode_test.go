@@ -285,7 +285,7 @@ func TestTagResolution(t *testing.T) {
 
 	// Wait for node to reach Idle with the original image.
 	testutil.WaitForNodeIdle(t, g, ctx, env.Client, nodeName, 3*time.Minute,
-		HaveField("Booted", HaveField("ImageDigest", Equal(env.NodeImageDigest()))),
+		HaveField("Booted", imageMatchesDigest(env.NodeImageDigest())),
 	)
 
 	t.Logf("Node %q is Idle with original image", nodeName)
@@ -1291,7 +1291,7 @@ func TestRebootTimeoutDegraded(t *testing.T) {
 		testutil.WithRebootTimeoutSeconds(90))
 	g.Expect(env.Client.Create(ctx, pool)).To(Succeed())
 	testutil.WaitForNodeIdle(t, g, ctx, env.Client, nodeName, 3*time.Minute,
-		HaveField("Booted", HaveField("ImageDigest", Equal(env.NodeImageDigest()))),
+		HaveField("Booted", imageMatchesDigest(env.NodeImageDigest())),
 	)
 	t.Logf("Node %q is Idle with original image", nodeName)
 

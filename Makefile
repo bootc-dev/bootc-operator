@@ -275,8 +275,8 @@ undeploy: kustomize ## Undeploy controller from the K8s cluster specified in ~/.
 # Note the :latest tag here: this makes the pull policy be Always.
 IMG_BINK ?= registry.cluster.local:5000/bootc-operator-e2e:latest
 
-# Copy with skopeo rather than `podman push`: the node disk image booted the
-# source digest, and podman 5 rewrites the manifest on push, which changes it.
+# Copy with skopeo rather than `podman push` to keep the published digest:
+# podman 5 rewrites the manifest on push, which changes it.
 .PHONY: seed-node-image
 seed-node-image: ## Pull the bootc node image by digest and push to the bink registry.
 	bink registry start
