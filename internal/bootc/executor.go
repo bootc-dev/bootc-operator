@@ -77,8 +77,16 @@ func (e *HostExecutor) nsenterCmd(ctx context.Context, args ...string) *exec.Cmd
 	return exec.CommandContext(ctx, "nsenter", append(base, args...)...) //nolint:gosec // G204
 }
 
+// statusTimeout limits a `bootc status` call, which only reads local state.
+const statusTimeout = time.Minute
+
 func (e *HostExecutor) Status(ctx context.Context) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, statusTimeout)
+	defer cancel()
 	cmd := e.nsenterCmd(ctx, bootcStatusArgs()...)
+	// Killing nsenter leaves bootc running with the output pipe open. Without
+	// a delay, Output would keep waiting for it.
+	cmd.WaitDelay = 5 * time.Second
 	out, err := cmd.Output()
 	if err != nil {
 		return nil, fmt.Errorf("running bootc status: %w", err)
