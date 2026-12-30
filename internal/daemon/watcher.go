@@ -5,6 +5,7 @@ package daemon
 import (
 	"context"
 	"os"
+	"path/filepath"
 	"reflect"
 	"sync"
 	"time"
@@ -186,9 +187,7 @@ func (w *StatusWatcher) Start(ctx context.Context) error {
 		case <-ctx.Done():
 			return nil
 		case ev := <-evCh:
-			// ostree backend: mtime change triggers ATTRIB (Chmod).
-			// composefs backend: new deploy directory triggers Create.
-			if ev.Has(fsnotify.Chmod) || ev.Has(fsnotify.Create) {
+			if w.isStatusChange(watchPath, ev) {
 				log.V(1).Info("Detected bootc status change via fsnotify")
 				w.refreshAndNotify(ctx, log)
 			}
@@ -245,14 +244,31 @@ func (w *StatusWatcher) setupFsnotify(log logr.Logger, watchPath string) *fsnoti
 	return fsWatcher
 }
 
+// resolveWatchPath returns the directory to watch for bootc status changes,
+// or "" if there is none.
+//
+// Since bootc 1.17.6, OstreePath might not exist until the first update. In
+// that case watch its parent, which reports both its creation and later mtime
+// changes.
 func (w *StatusWatcher) resolveWatchPath() string {
-	if _, err := os.Stat(w.OstreePath); err == nil {
-		return w.OstreePath
-	}
-	if _, err := os.Stat(w.ComposefsPath); err == nil {
-		return w.ComposefsPath
+	for _, path := range []string{w.OstreePath, w.ComposefsPath, filepath.Dir(w.OstreePath)} {
+		if _, err := os.Stat(path); err == nil {
+			return path
+		}
 	}
 	return ""
+}
+
+// isStatusChange reports whether an event on watchPath can mean that the
+// bootc status changed.
+func (w *StatusWatcher) isStatusChange(watchPath string, ev fsnotify.Event) bool {
+	// The parent of OstreePath also holds the ostree repo and deployments.
+	if watchPath == filepath.Dir(w.OstreePath) && ev.Name != w.OstreePath {
+		return false
+	}
+	// ostree backend: mtime change triggers ATTRIB (Chmod).
+	// composefs backend: new deploy directory triggers Create.
+	return ev.Has(fsnotify.Chmod) || ev.Has(fsnotify.Create)
 }
 
 func (w *StatusWatcher) sendEvent() {

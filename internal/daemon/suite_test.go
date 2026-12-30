@@ -95,9 +95,11 @@ func TestMain(m *testing.M) {
 		PullSecretDir: testPullSecretDir,
 		Executor:      fake,
 		StatusWatcher: &StatusWatcher{
-			Events:   make(chan event.GenericEvent, 1),
-			NodeName: testNodeName,
-			Executor: fake,
+			OstreePath:    filepath.Join(testHostRoot, "ostree", "bootc"),
+			ComposefsPath: filepath.Join(testHostRoot, "sysroot", "state", "deploy"),
+			Events:        make(chan event.GenericEvent, 1),
+			NodeName:      testNodeName,
+			Executor:      fake,
 		},
 	}
 	if err := mgr.Add(testReconciler.StatusWatcher); err != nil {

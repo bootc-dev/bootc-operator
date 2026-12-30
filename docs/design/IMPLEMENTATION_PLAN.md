@@ -244,7 +244,8 @@ new image and the daemon reports `Idle=True`.
 
 - fsnotify watch on `/proc/1/root/ostree/bootc` for CHMOD events
 - Fallback: also try `/proc/1/root/sysroot/state/deploy` (for composefs
-  where `/ostree/bootc` doesn't exist)
+  where `/ostree/bootc` doesn't exist), then the parent of `/ostree/bootc`
+  (for ostree hosts where bootc has not created it yet)
 - Polling fallback every ~5 minutes
 - On event: re-read bootc status, update BootcNode.status if changed
 
