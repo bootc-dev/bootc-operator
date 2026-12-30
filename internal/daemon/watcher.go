@@ -36,6 +36,10 @@ type StatusWatcher struct {
 	Executor      bootc.Executor
 	Ready         chan struct{}
 
+	// refreshMu serializes refresh() calls, so that a slow read cannot
+	// overwrite the result of a newer one.
+	refreshMu sync.Mutex
+
 	mu      sync.RWMutex
 	cached  *bootc.Status
 	started bool
@@ -111,6 +115,9 @@ func (w *StatusWatcher) GetStatus(ctx context.Context) (*bootc.Status, error) {
 // refresh reads bootc status from the host and updates the cache.
 // Returns the new status, if the cache has changed or an error.
 func (w *StatusWatcher) refresh(ctx context.Context) (*bootc.Status, bool, error) {
+	w.refreshMu.Lock()
+	defer w.refreshMu.Unlock()
+
 	data, err := w.Executor.Status(ctx)
 	if err != nil {
 		return nil, false, err

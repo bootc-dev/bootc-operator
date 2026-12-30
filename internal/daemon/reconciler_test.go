@@ -319,6 +319,102 @@ func TestStagingTriggered(t *testing.T) {
 	g.Expect(fake.getRebooted()).To(BeFalse())
 }
 
+// TestStagedWithoutNotification checks that the daemon sees the result of its
+// own staging even if the watcher never reports a status change.
+func TestStagedWithoutNotification(t *testing.T) {
+	g := NewWithT(t)
+	g.SetDefaultEventuallyTimeout(pollTimeout)
+	g.SetDefaultEventuallyPollingInterval(pollInterval)
+	ctx := context.Background()
+
+	fake := newTestEnv(t)
+	fake.status = newBootcStatus(testutil.DigestA)
+	// Serve the status from the cache, with nothing keeping it fresh.
+	testReconciler.StatusWatcher.started = true
+	_, _, err := testReconciler.StatusWatcher.refresh(ctx)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	bn := testutil.NewBootcNode(testNodeName, testutil.ImageDigestRefB)
+	g.Expect(k8sClient.Create(ctx, bn)).To(Succeed())
+	t.Cleanup(func() {
+		_ = k8sClient.Delete(ctx, bn)
+	})
+
+	g.Eventually(func() (bootcv1alpha1.BootcNodeStatus, error) {
+		var got bootcv1alpha1.BootcNode
+		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(bn), &got)
+		return got.Status, err
+	}).Should(And(
+		HaveField("Staged", And(
+			Not(BeNil()),
+			HaveField("ImageDigest", testutil.DigestB),
+		)),
+		HaveField("Conditions", ContainElement(And(
+			HaveField("Type", bootcv1alpha1.NodeIdle),
+			HaveField("Status", metav1.ConditionFalse),
+			HaveField("Reason", bootcv1alpha1.NodeReasonStaged),
+		))),
+	))
+
+	g.Expect(fake.getStageCalls()).To(Equal(1), "the image must be staged only once")
+}
+
+// TestStagedNotConfirmed checks that a stage whose result cannot be confirmed
+// is reported and retried with backoff, not right away.
+func TestStagedNotConfirmed(t *testing.T) {
+	tests := []struct {
+		name    string
+		setup   func(*fakeExecutor)
+		wantMsg string
+	}{
+		{
+			name:    "status cannot be read",
+			setup:   func(f *fakeExecutor) { f.setStatusErr(errors.New(bootcStatusErrMsg)) },
+			wantMsg: "reading bootc status after staging: " + bootcStatusErrMsg,
+		},
+		{
+			name:    "image not in status",
+			setup:   func(f *fakeExecutor) { f.stageIgnored = true },
+			wantMsg: "bootc switch succeeded but the image is not staged",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			g.SetDefaultEventuallyTimeout(pollTimeout)
+			g.SetDefaultEventuallyPollingInterval(pollInterval)
+			ctx := context.Background()
+
+			fake := newTestEnv(t)
+			fake.status = newBootcStatus(testutil.DigestA)
+			testReconciler.StatusWatcher.started = true
+			_, _, err := testReconciler.StatusWatcher.refresh(ctx)
+			g.Expect(err).NotTo(HaveOccurred())
+			tt.setup(fake)
+
+			bn := testutil.NewBootcNode(testNodeName, testutil.ImageDigestRefB)
+			g.Expect(k8sClient.Create(ctx, bn)).To(Succeed())
+			t.Cleanup(func() {
+				_ = k8sClient.Delete(ctx, bn)
+			})
+
+			g.Eventually(func() ([]metav1.Condition, error) {
+				var got bootcv1alpha1.BootcNode
+				err := k8sClient.Get(ctx, client.ObjectKeyFromObject(bn), &got)
+				return got.Status.Conditions, err
+			}).Should(ContainElement(And(
+				HaveField("Type", bootcv1alpha1.NodeDegraded),
+				HaveField("Status", metav1.ConditionTrue),
+				HaveField("Reason", bootcv1alpha1.NodeReasonError),
+				HaveField("Message", Equal("bootc stage failed: "+tt.wantMsg)),
+			)))
+
+			g.Expect(fake.getStageCalls()).To(Equal(1), "the retry must wait for the backoff")
+		})
+	}
+}
+
 func TestStagingError(t *testing.T) {
 	g := NewWithT(t)
 	g.SetDefaultEventuallyTimeout(pollTimeout)

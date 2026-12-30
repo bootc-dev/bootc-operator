@@ -26,9 +26,12 @@ type fakeExecutor struct {
 	switchHelpErr   error
 	switchHelpCalls int
 
-	stageErr  error
-	stageImg  string
-	stageHook func()
+	stageErr   error
+	stageImg   string
+	stageCalls int
+	stageHook  func()
+	// stageIgnored makes Stage succeed without changing the status.
+	stageIgnored bool
 
 	rebooted    bool
 	applied     bool
@@ -71,6 +74,7 @@ func (f *fakeExecutor) SwitchHelp(_ context.Context) ([]byte, error) {
 func (f *fakeExecutor) Stage(_ context.Context, image string) error {
 	f.mu.Lock()
 	f.stageImg = image
+	f.stageCalls++
 	f.mu.Unlock()
 
 	if f.stageHook != nil {
@@ -82,6 +86,9 @@ func (f *fakeExecutor) Stage(_ context.Context, image string) error {
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.stageIgnored {
+		return nil
+	}
 	_, digest, _ := strings.Cut(image, "@")
 	f.status.Status.Staged = newBootEntry(image, digest)
 	return nil
@@ -124,6 +131,12 @@ func (f *fakeExecutor) getStageImg() string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.stageImg
+}
+
+func (f *fakeExecutor) getStageCalls() int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.stageCalls
 }
 
 func (f *fakeExecutor) getRebooted() bool {
