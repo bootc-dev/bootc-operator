@@ -657,15 +657,23 @@ The daemon detects these changes using Go's fsnotify on
 `/proc/1/root/` resolves to PID 1's root filesystem, giving full visibility into
 the host mount tree. The mtime touch appears as a `CHMOD` event.
 
+Since version 1.17.6, bootc only creates `/ostree/bootc` at install time if it
+needs the container storage in it, e.g. for logically bound images. On other
+fresh hosts it appears with the first update. If it is missing when the daemon
+starts, and the host does not use composefs (see below), the daemon watches
+`/ostree` instead and ignores events for anything but `bootc`. That one watch
+reports both the creation of the directory and its later mtime changes.
+
 On receiving an event, the daemon re-reads `bootc status --json` via
 nsenter and updates `BootcNode.status` if the state has changed.
 
 The daemon also polls `bootc status --json` on a long interval (e.g. 5 minutes)
-as a fallback in case an fsnotify event is missed.
+when it cannot use fsnotify. After staging an image itself, it always re-reads
+the status, so its own updates do not depend on an event.
 
 Note: bootc's path unit mechanism may not work with composefs (the
-`/ostree/bootc` directory does not exist). This is a known upstream issue. The
-polling fallback covers this case.
+`/ostree/bootc` directory does not exist). This is a known upstream issue. In
+this case the daemon watches `/sysroot/state/deploy` for new deployments.
 
 ## Pull Secret Propagation
 

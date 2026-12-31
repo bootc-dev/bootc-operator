@@ -82,11 +82,11 @@ jobs:
       matrix:
         include:
           - kube-minor: "1.37"
-            digest: sha256:6e23773eed8ead35af532007d5a32c8ed6fa3bce29a62e3ec357d1f1ebe94928
+            digest: sha256:88f8b419614cc337240d0dabaca794c405b3e36dcded2f02baf606c571e999f2
           - kube-minor: "1.35"
-            digest: sha256:0974145c201395e6856e5b22265ee15afeefe8765c54ee12fd57aa8711351efd
+            digest: sha256:31a69ed0739b83512eae0f2b389c797fb1160e10eb23591b4a8fe15e092fccc5
           - kube-minor: "1.36"
-            digest: sha256:bb3f10867f7c76d3ec5169995c92d5d48149b23ba8ea528b2a0c48c0f8c38b97
+            digest: sha256:e6e989e4c623eeafb0635a82ac30d9db46f481766c672ae483e4ca127f364135
     env:
       BINK_NODE_DISK_IMAGE: ghcr.io/bootc-dev/bink/node@${{ matrix.digest }}
     steps:

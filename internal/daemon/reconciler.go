@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -261,6 +262,7 @@ func (r *BootcNodeReconciler) reconcileBootcNode(
 			r.NodeName,
 			desiredImage,
 			r.Executor,
+			r.StatusWatcher,
 			r.stageDone,
 		)
 
@@ -346,6 +348,7 @@ func (s *stageOp) run(
 	ctx context.Context,
 	nodeName, image string,
 	executor bootc.Executor,
+	watcher *StatusWatcher,
 	done chan<- event.GenericEvent,
 ) {
 	s.runMu.Lock()
@@ -361,6 +364,9 @@ func (s *stageOp) run(
 	// NB: this uses exec.CommandContext, which will SIGKILL bootc if the
 	// context is cancelled.
 	err := executor.Stage(ctx, image)
+	if err == nil {
+		err = confirmStaged(ctx, watcher, image)
+	}
 
 	s.mu.Lock()
 	if ctx.Err() != nil {
@@ -381,6 +387,22 @@ func (s *stageOp) run(
 			ObjectMeta: metav1.ObjectMeta{Name: nodeName},
 		},
 	}
+}
+
+// confirmStaged refreshes the cached status and checks that it shows
+// desiredImage as staged. It must run while the stage still counts as in
+// flight: a reconcile that does not see the staged image stages it again.
+func confirmStaged(ctx context.Context, watcher *StatusWatcher, desiredImage string) error {
+	status, _, err := watcher.refresh(ctx)
+	if err != nil {
+		return fmt.Errorf("reading bootc status after staging: %w", err)
+	}
+	// The desired image always has a digest, see reconcileBootcNode.
+	_, digest, _ := strings.Cut(desiredImage, "@")
+	if !image.InfoMatchesDigest(convertBootEntry(status.Status.Staged), digest) {
+		return errors.New("bootc switch succeeded but the image is not staged")
+	}
+	return nil
 }
 
 func (r *BootcNodeReconciler) populateBootcFields(

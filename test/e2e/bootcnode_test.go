@@ -285,7 +285,7 @@ func TestTagResolution(t *testing.T) {
 
 	// Wait for node to reach Idle with the original image.
 	testutil.WaitForNodeIdle(t, g, ctx, env.Client, nodeName, 3*time.Minute,
-		HaveField("Booted", HaveField("ImageDigest", Equal(env.NodeImageDigest()))),
+		HaveField("Booted", imageMatchesDigest(env.NodeImageDigest())),
 	)
 
 	t.Logf("Node %q is Idle with original image", nodeName)
@@ -344,10 +344,6 @@ func TestTagResolution(t *testing.T) {
 // image and that the non-rebooting node does not wastefully reboot into the
 // first update image.
 func TestMidRolloutImageChange(t *testing.T) {
-	testutil.Quarantine(t, "flaky: intermittent spurious second reboot "+
-		"after a mid-rollout image change, "+
-		"https://github.com/bootc-dev/bootc-operator/issues/256")
-
 	e2eutil.Providers(t, "bink")
 	e2eutil.ParallelSafe(t)
 	g := NewWithT(t)
@@ -1291,7 +1287,7 @@ func TestRebootTimeoutDegraded(t *testing.T) {
 		testutil.WithRebootTimeoutSeconds(90))
 	g.Expect(env.Client.Create(ctx, pool)).To(Succeed())
 	testutil.WaitForNodeIdle(t, g, ctx, env.Client, nodeName, 3*time.Minute,
-		HaveField("Booted", HaveField("ImageDigest", Equal(env.NodeImageDigest()))),
+		HaveField("Booted", imageMatchesDigest(env.NodeImageDigest())),
 	)
 	t.Logf("Node %q is Idle with original image", nodeName)
 

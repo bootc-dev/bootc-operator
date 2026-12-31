@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	. "github.com/onsi/gomega"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	"github.com/bootc-dev/bootc-operator/internal/bootc"
@@ -76,11 +77,11 @@ func TestWatcherEvents(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
-			ostreePath := filepath.Join(dir, "bootc")
+			ostreePath := filepath.Join(dir, "ostree", "bootc")
 			composefsPath := filepath.Join(dir, "deploy")
 
 			if tt.mkOstree {
-				if err := os.Mkdir(ostreePath, 0o750); err != nil {
+				if err := os.MkdirAll(ostreePath, 0o750); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -124,10 +125,57 @@ func TestWatcherEvents(t *testing.T) {
 	}
 }
 
+// TestWatcherOstreeDirMissing covers hosts where bootc has not created its
+// directory yet when the daemon starts.
+func TestWatcherOstreeDirMissing(t *testing.T) {
+	g := NewWithT(t)
+	g.SetDefaultEventuallyTimeout(5 * time.Second)
+
+	// On an ostree host, /ostree is a symlink to /sysroot/ostree.
+	dir := t.TempDir()
+	g.Expect(os.MkdirAll(filepath.Join(dir, "sysroot", "ostree"), 0o750)).To(Succeed())
+	g.Expect(os.Symlink(filepath.Join("sysroot", "ostree"), filepath.Join(dir, "ostree"))).
+		To(Succeed())
+	ostreePath := filepath.Join(dir, "ostree", "bootc")
+
+	w := newTestWatcher(ostreePath, filepath.Join(dir, "nonexistent"), 10*time.Minute)
+	f := w.Executor.(*fakeExecutor)
+	setStatus := func(digest string) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.status = newBootcStatus(digest)
+	}
+
+	done, cancel := startWatcher(t, w)
+	defer cancel()
+
+	// Unrelated changes next to the directory must not trigger a read.
+	g.Expect(os.Mkdir(filepath.Join(dir, "sysroot", "ostree", "deploy"), 0o750)).To(Succeed())
+	g.Consistently(w.Events, 300*time.Millisecond).ShouldNot(Receive())
+
+	// bootc works on the physical path. It creates the directory first ...
+	physicalPath := filepath.Join(dir, "sysroot", "ostree", "bootc")
+	g.Expect(os.Mkdir(physicalPath, 0o750)).To(Succeed())
+	g.Eventually(w.Events).Should(Receive())
+
+	// ... and only updates its mtime from then on.
+	setStatus(testutil.DigestB)
+	now := time.Now()
+	g.Expect(os.Chtimes(physicalPath, now, now)).To(Succeed())
+	g.Eventually(w.Events).Should(Receive())
+
+	status, err := w.GetStatus(context.Background())
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(status.Status.Booted.Image.ImageDigest).To(Equal(testutil.DigestB))
+
+	cancel()
+	g.Eventually(done).Should(Receive(BeNil()))
+}
+
 func TestWatcherCachesStatus(t *testing.T) {
 	dir := t.TempDir()
 	w := newTestWatcher(
-		filepath.Join(dir, "nonexistent"),
+		filepath.Join(dir, "nonexistent", "bootc"),
 		filepath.Join(dir, "nonexistent2"),
 		200*time.Millisecond,
 	)

@@ -13,7 +13,7 @@ GIT_COMMIT ?= $(if $(shell git status --porcelain --untracked-files=no),dirty,$(
 LDFLAGS := -X github.com/bootc-dev/bootc-operator/internal/version.Version=$(VERSION) \
            -X github.com/bootc-dev/bootc-operator/internal/version.GitCommit=$(GIT_COMMIT)
 DEFAULT_KUBE_MINOR ?= 1.36
-BINK_NODE_DISK_IMAGE ?= ghcr.io/bootc-dev/bink/node:v$(DEFAULT_KUBE_MINOR)-fedora-44-disk
+BINK_NODE_DISK_IMAGE ?= ghcr.io/bootc-dev/bink/node:v$(DEFAULT_KUBE_MINOR)-fedora-45-disk
 BINK_LOCAL_REGISTRY_NODE_IMAGE ?= registry.cluster.local:5000/node
 E2E_REGISTRY_USER ?= e2e-user
 E2E_REGISTRY_PASSWORD ?= e2e-password
@@ -275,8 +275,8 @@ undeploy: kustomize ## Undeploy controller from the K8s cluster specified in ~/.
 # Note the :latest tag here: this makes the pull policy be Always.
 IMG_BINK ?= registry.cluster.local:5000/bootc-operator-e2e:latest
 
-# Copy with skopeo rather than `podman push`: the node disk image booted the
-# source digest, and podman 5 rewrites the manifest on push, which changes it.
+# Copy with skopeo rather than `podman push` to keep the published digest:
+# podman 5 rewrites the manifest on push, which changes it.
 .PHONY: seed-node-image
 seed-node-image: ## Pull the bootc node image by digest and push to the bink registry.
 	bink registry start
