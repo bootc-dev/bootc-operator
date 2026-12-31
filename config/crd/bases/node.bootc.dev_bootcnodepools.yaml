@@ -184,6 +184,19 @@ spec:
                       are already mid-staging will complete their staging. Tag resolution
                       continues and status.targetDigest is kept current.
                     type: boolean
+                  progressTimeoutSeconds:
+                    description: |-
+                      progressTimeoutSeconds is the maximum time in seconds a node may
+                      remain in a state that should be progressing — waiting for the
+                      daemon to start staging a requested image, or to start an approved
+                      reboot — before it is reported as degraded at the pool level (e.g.
+                      the daemon is down or wedged). Set it comfortably above the time a
+                      healthy daemon needs to pick up a spec change, including image
+                      pull time on first use. If not set, the controller waits
+                      indefinitely.
+                    format: int32
+                    minimum: 0
+                    type: integer
                   rebootTimeoutSeconds:
                     description: |-
                       rebootTimeoutSeconds is the maximum time in seconds to wait for a

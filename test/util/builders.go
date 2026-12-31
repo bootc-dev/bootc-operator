@@ -142,6 +142,17 @@ func WithRebootTimeoutSeconds(seconds int32) PoolOption {
 	}
 }
 
+// WithProgressTimeoutSeconds sets the rollout node progress timeout in
+// seconds.
+func WithProgressTimeoutSeconds(seconds int32) PoolOption {
+	return func(pool *bootcv1alpha1.BootcNodePool) {
+		if pool.Spec.Rollout == nil {
+			pool.Spec.Rollout = &bootcv1alpha1.RolloutSpec{}
+		}
+		pool.Spec.Rollout.ProgressTimeoutSeconds = &seconds
+	}
+}
+
 // WithLabel sets a metadata label on the pool.
 func WithLabel(key, value string) PoolOption {
 	return func(pool *bootcv1alpha1.BootcNodePool) {
@@ -193,6 +204,15 @@ func NewBootcNode(name, desiredImage string, opts ...BootcNodeOption) *bootcv1al
 func WithBootcNodeBootedDigest(digest string) BootcNodeOption {
 	return func(node *bootcv1alpha1.BootcNode) {
 		node.Status.Booted = &bootcv1alpha1.ImageInfo{
+			ImageDigest: digest,
+		}
+	}
+}
+
+// WithBootcNodeStagedDigest sets the staged image digest in the node's status.
+func WithBootcNodeStagedDigest(digest string) BootcNodeOption {
+	return func(node *bootcv1alpha1.BootcNode) {
+		node.Status.Staged = &bootcv1alpha1.ImageInfo{
 			ImageDigest: digest,
 		}
 	}

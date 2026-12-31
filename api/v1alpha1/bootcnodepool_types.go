@@ -128,6 +128,18 @@ type RolloutSpec struct {
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	RebootTimeoutSeconds *int32 `json:"rebootTimeoutSeconds,omitempty"`
+
+	// progressTimeoutSeconds is the maximum time in seconds a node may
+	// remain in a state that should be progressing — waiting for the
+	// daemon to start staging a requested image, or to start an approved
+	// reboot — before it is reported as degraded at the pool level (e.g.
+	// the daemon is down or wedged). Set it comfortably above the time a
+	// healthy daemon needs to pick up a spec change, including image
+	// pull time on first use. If not set, the controller waits
+	// indefinitely.
+	// +optional
+	// +kubebuilder:validation:Minimum=0
+	ProgressTimeoutSeconds *int32 `json:"progressTimeoutSeconds,omitempty"`
 }
 
 // DisruptionSpec controls the disruption behavior during updates.
