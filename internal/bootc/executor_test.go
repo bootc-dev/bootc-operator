@@ -34,3 +34,24 @@ func TestBootcApplyUpdateArgs(t *testing.T) {
 		})
 	}
 }
+
+func TestBootcRollbackArgs(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want []string
+	}{
+		{name: "queue only", args: bootcRollbackArgs(), want: []string{"bootc", "rollback"}},
+		{
+			name: "soft reboot",
+			args: bootcRollbackSoftRebootArgs(),
+			want: []string{"bootc", "rollback", "--apply", "--soft-reboot=auto"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			NewWithT(t).Expect(tt.args).To(Equal(tt.want))
+		})
+	}
+}

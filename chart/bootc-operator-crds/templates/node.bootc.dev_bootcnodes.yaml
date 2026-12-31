@@ -45,6 +45,17 @@ spec:
           spec:
             description: spec defines the desired state, written by the controller.
             properties:
+              deployedImagePolicy:
+                default: Rollback
+                description: |-
+                  deployedImagePolicy defines how the node reaches desiredImage
+                  when it is still deployed as the rollback entry. Copied from the
+                  owning pool's rollout.deployedImagePolicy. An empty value is
+                  treated as "Rollback".
+                enum:
+                - Rollback
+                - Redeploy
+                type: string
               desiredImage:
                 description: |-
                   desiredImage is the image the node should be running, specified
@@ -114,8 +125,9 @@ spec:
                   enum:
                   - DownloadOnly
                   - SoftReboot
+                  - RedeployDeployedImage
                   type: string
-                maxItems: 2
+                maxItems: 3
                 type: array
                 x-kubernetes-list-type: set
               bootcVersion:

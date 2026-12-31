@@ -92,6 +92,16 @@ func WithRebootPolicy(p bootcv1alpha1.RebootPolicy) PoolOption {
 	}
 }
 
+// WithDeployedImagePolicy sets the rollout deployed image policy.
+func WithDeployedImagePolicy(p bootcv1alpha1.DeployedImagePolicyStrategy) PoolOption {
+	return func(pool *bootcv1alpha1.BootcNodePool) {
+		if pool.Spec.Rollout == nil {
+			pool.Spec.Rollout = &bootcv1alpha1.RolloutSpec{}
+		}
+		pool.Spec.Rollout.DeployedImagePolicy = p
+	}
+}
+
 // WithPullSecret sets the pull secret reference on a pool.
 func WithPullSecret(name, namespace string) PoolOption {
 	return func(pool *bootcv1alpha1.BootcNodePool) {
@@ -265,6 +275,14 @@ func WithBootcNodePullSecret(name, namespace string) BootcNodeOption {
 func WithBootcNodeRebootPolicy(p bootcv1alpha1.RebootPolicy) BootcNodeOption {
 	return func(node *bootcv1alpha1.BootcNode) {
 		node.Spec.RebootPolicy = p
+	}
+}
+
+// WithBootcNodeDeployedImagePolicy sets the deployed image policy on a
+// BootcNode.
+func WithBootcNodeDeployedImagePolicy(p bootcv1alpha1.DeployedImagePolicyStrategy) BootcNodeOption {
+	return func(node *bootcv1alpha1.BootcNode) {
+		node.Spec.DeployedImagePolicy = p
 	}
 }
 

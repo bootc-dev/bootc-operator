@@ -49,6 +49,13 @@ const (
 	// The condition message identifies the affected nodes.
 	PoolSoftRebootUnsupported string = "SoftRebootUnsupported"
 
+	// PoolRedeployUnsupported means the pool's deployedImagePolicy is
+	// Redeploy and one or more nodes would have to redeploy their
+	// rollback entry, but their backend cannot (see BootcNode
+	// status.bootcFeatures). Those nodes refuse the update and report
+	// Degraded. The condition message identifies the affected nodes.
+	PoolRedeployUnsupported string = "RedeployUnsupported"
+
 	// PoolRolloutHalted means the controller stopped assigning new
 	// reboot slots because 2 or more nodes in reboot slots are
 	// unhealthy (Degraded or not Ready).
@@ -87,6 +94,26 @@ const (
 	// SoftRebootUnsupported and no new nodes start updating. Use
 	// RebootOnly or upgrade bootc on those nodes.
 	RebootPolicyAllowSoftReboot RebootPolicy = "AllowSoftReboot"
+)
+
+// DeployedImagePolicyStrategy defines how a node reaches an image that is
+// still deployed on it as the rollback entry.
+// +kubebuilder:validation:Enum=Rollback;Redeploy
+type DeployedImagePolicyStrategy string
+
+const (
+	// DeployedImagePolicyStrategyRollback uses bootc rollback to boot the
+	// previous deployment again. /etc is restored from that deployment,
+	// so changes made to /etc since the update are lost.
+	DeployedImagePolicyStrategyRollback DeployedImagePolicyStrategy = "Rollback"
+
+	// DeployedImagePolicyStrategyRedeploy uses bootc switch to create a
+	// new deployment of the image, merging the current /etc into it. It
+	// requires the RedeployDeployedImage bootc feature (see BootcNode
+	// status.bootcFeatures), which composefs hosts lack: nodes without
+	// it refuse the update and the pool is Degraded with reason
+	// RedeployUnsupported.
+	DeployedImagePolicyStrategyRedeploy DeployedImagePolicyStrategy = "Redeploy"
 )
 
 // ImageSpec defines the desired OS image for a pool.
@@ -128,6 +155,24 @@ type RolloutSpec struct {
 	// +optional
 	// +kubebuilder:validation:Minimum=0
 	RebootTimeoutSeconds *int32 `json:"rebootTimeoutSeconds,omitempty"`
+
+	// deployedImagePolicy defines how a node reaches the desired image
+	// when it is still deployed on the node as the rollback entry (e.g.
+	// when rolling back an update). It does not apply to images that
+	// are booted, staged, or not on the node.
+	// "Rollback" boots the previous deployment again with bootc
+	// rollback. /etc is restored from that deployment, so changes made
+	// to /etc since the update are lost.
+	// "Redeploy" creates a new deployment with bootc switch and merges
+	// the current /etc into it. It requires bootc support on every node
+	// of the pool (see BootcNode status.bootcFeatures; composefs hosts
+	// lack it). Nodes without it refuse the update and the pool is
+	// Degraded with reason RedeployUnsupported until the policy is
+	// changed.
+	// Defaults to "Rollback".
+	// +optional
+	// +kubebuilder:default=Rollback
+	DeployedImagePolicy DeployedImagePolicyStrategy `json:"deployedImagePolicy,omitempty"`
 }
 
 // DisruptionSpec controls the disruption behavior during updates.

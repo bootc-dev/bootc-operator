@@ -470,6 +470,9 @@ func TestNodeEvent(t *testing.T) {
 		status          metav1.ConditionStatus
 		reason          string
 		previous        string
+		policy          bootcv1alpha1.DeployedImagePolicyStrategy
+		rollbackDigest  string
+		stagedDigest    string
 		wantObservation string
 		wantReason      string
 		wantNote        string
@@ -521,6 +524,56 @@ func TestNodeEvent(t *testing.T) {
 			wantNote:        "Rebooting into image " + testImageDigestRefB,
 		},
 		{
+			name:            "staged previous deployment",
+			status:          metav1.ConditionFalse,
+			reason:          bootcv1alpha1.NodeReasonStaged,
+			rollbackDigest:  testDigestB,
+			wantObservation: "False:Staged:" + testImageDigestRefB,
+			wantReason:      bootcv1alpha1.NodeReasonStaged,
+			wantNote: "Previous deployment of image " + testImageDigestRefB +
+				" is awaiting reboot" + rollbackEtcWarning,
+		},
+		{
+			name:            "rebooting into previous deployment",
+			status:          metav1.ConditionFalse,
+			reason:          bootcv1alpha1.NodeReasonRebooting,
+			policy:          bootcv1alpha1.DeployedImagePolicyStrategyRollback,
+			rollbackDigest:  testDigestB,
+			wantObservation: "False:Rebooting:" + testImageDigestRefB,
+			wantReason:      bootcv1alpha1.NodeReasonRebooting,
+			wantNote: "Rebooting into the previous deployment of image " +
+				testImageDigestRefB + rollbackEtcWarning,
+		},
+		{
+			name:            "redeploy of the rollback entry is a normal reboot",
+			status:          metav1.ConditionFalse,
+			reason:          bootcv1alpha1.NodeReasonRebooting,
+			policy:          bootcv1alpha1.DeployedImagePolicyStrategyRedeploy,
+			rollbackDigest:  testDigestB,
+			wantObservation: "False:Rebooting:" + testImageDigestRefB,
+			wantReason:      bootcv1alpha1.NodeReasonRebooting,
+			wantNote:        "Rebooting into image " + testImageDigestRefB,
+		},
+		{
+			name:            "another rollback entry is a normal reboot",
+			status:          metav1.ConditionFalse,
+			reason:          bootcv1alpha1.NodeReasonRebooting,
+			rollbackDigest:  testDigestC,
+			wantObservation: "False:Rebooting:" + testImageDigestRefB,
+			wantReason:      bootcv1alpha1.NodeReasonRebooting,
+			wantNote:        "Rebooting into image " + testImageDigestRefB,
+		},
+		{
+			name:            "staged image is a normal reboot even if also the rollback entry",
+			status:          metav1.ConditionFalse,
+			reason:          bootcv1alpha1.NodeReasonStaged,
+			rollbackDigest:  testDigestB,
+			stagedDigest:    testDigestB,
+			wantObservation: "False:Staged:" + testImageDigestRefB,
+			wantReason:      bootcv1alpha1.NodeReasonStaged,
+			wantNote:        "Image " + testImageDigestRefB + " is staged and awaiting reboot",
+		},
+		{
 			name:            "unknown reason does not emit",
 			status:          metav1.ConditionFalse,
 			reason:          "Unknown",
@@ -536,6 +589,20 @@ func TestNodeEvent(t *testing.T) {
 				testImageDigestRefB,
 				testutil.WithBootcNodeCondition(bootcv1alpha1.NodeIdle, tt.status, tt.reason),
 			)
+
+			node.Spec.DeployedImagePolicy = tt.policy
+			if tt.rollbackDigest != "" {
+				node.Status.Rollback = &bootcv1alpha1.ImageInfo{
+					Image:       "quay.io/example/myos@" + tt.rollbackDigest,
+					ImageDigest: tt.rollbackDigest,
+				}
+			}
+			if tt.stagedDigest != "" {
+				node.Status.Staged = &bootcv1alpha1.ImageInfo{
+					Image:       "quay.io/example/myos@" + tt.stagedDigest,
+					ImageDigest: tt.stagedDigest,
+				}
+			}
 
 			observation, reason, note := nodeEvent(node, tt.previous)
 

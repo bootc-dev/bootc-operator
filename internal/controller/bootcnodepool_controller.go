@@ -460,6 +460,7 @@ func (r *BootcNodePoolReconciler) Reconcile(
 	clearPoolDegradedReason(&pool, bootcv1alpha1.PoolNodeConflict)
 	clearPoolDegradedReason(&pool, bootcv1alpha1.PoolNodeDegraded)
 	clearPoolDegradedReason(&pool, bootcv1alpha1.PoolSoftRebootUnsupported)
+	clearPoolDegradedReason(&pool, bootcv1alpha1.PoolRedeployUnsupported)
 	clearPoolDegradedReason(&pool, bootcv1alpha1.PoolRolloutHalted)
 	clearPoolDegradedReason(&pool, bootcv1alpha1.PoolInvalidSpec)
 
@@ -882,6 +883,12 @@ func (r *BootcNodePoolReconciler) syncBootcNodeSpec(
 		needPatch = true
 	}
 
+	newDeployedImagePolicy := effectiveDeployedImagePolicy(pool)
+	if modified.Spec.DeployedImagePolicy != newDeployedImagePolicy {
+		modified.Spec.DeployedImagePolicy = newDeployedImagePolicy
+		needPatch = true
+	}
+
 	if needPatch {
 		if err := r.Patch(ctx, modified, client.MergeFrom(bn)); err != nil {
 			return fmt.Errorf("patching BootcNode: %w", err)
@@ -897,6 +904,18 @@ func effectiveRebootPolicy(pool *bootcv1alpha1.BootcNodePool) bootcv1alpha1.Rebo
 		return pool.Spec.Disruption.RebootPolicy
 	}
 	return bootcv1alpha1.RebootPolicyRebootOnly
+}
+
+// effectiveDeployedImagePolicy returns the pool's deployed image policy.
+// The CRD default does not apply when the optional spec.rollout is absent,
+// so it is repeated here.
+func effectiveDeployedImagePolicy(
+	pool *bootcv1alpha1.BootcNodePool,
+) bootcv1alpha1.DeployedImagePolicyStrategy {
+	if pool.Spec.Rollout != nil && pool.Spec.Rollout.DeployedImagePolicy != "" {
+		return pool.Spec.Rollout.DeployedImagePolicy
+	}
+	return bootcv1alpha1.DeployedImagePolicyStrategyRollback
 }
 
 // desiredImageFromPool constructs the desiredImage pullspec from the
@@ -930,6 +949,7 @@ func (r *BootcNodePoolReconciler) createBootcNode(
 	}
 
 	bn.Spec.RebootPolicy = effectiveRebootPolicy(pool)
+	bn.Spec.DeployedImagePolicy = effectiveDeployedImagePolicy(pool)
 
 	// Record ownership of the os-not-ready startup taint if the node carries
 	// it. This must be done at join time so that nodes already running the
@@ -1313,6 +1333,10 @@ func (r *BootcNodePoolReconciler) removeOsNotReadyTaintAndAnnotation(
 // reconcile, the highest-precedence reason wins. setPoolDegraded uses this to
 // avoid overwriting a higher-precedence reason with a lower one.
 //
+// RedeployUnsupported outranks NodeDegraded because it explains why the
+// refusing nodes are degraded. It does not block slots, unlike
+// SoftRebootUnsupported, but the two rarely apply together.
+//
 // InvalidSpec and TagResolutionError cause early returns in Reconcile and
 // don't coexist with the others in practice, but are included for
 // completeness.
@@ -1320,11 +1344,12 @@ var poolDegradedPrecedence = map[string]int{
 	bootcv1alpha1.PoolHealthy:               0,
 	bootcv1alpha1.PoolNodeDegraded:          1,
 	bootcv1alpha1.PoolSoftRebootUnsupported: 2,
-	bootcv1alpha1.PoolSecretError:           3,
-	bootcv1alpha1.PoolNodeConflict:          4,
-	bootcv1alpha1.PoolRolloutHalted:         5,
-	bootcv1alpha1.PoolInvalidSpec:           6,
-	bootcv1alpha1.PoolTagResolutionError:    7,
+	bootcv1alpha1.PoolRedeployUnsupported:   3,
+	bootcv1alpha1.PoolSecretError:           4,
+	bootcv1alpha1.PoolNodeConflict:          5,
+	bootcv1alpha1.PoolRolloutHalted:         6,
+	bootcv1alpha1.PoolInvalidSpec:           7,
+	bootcv1alpha1.PoolTagResolutionError:    8,
 }
 
 // setPoolDegraded sets the Degraded condition on the pool, but only if the new

@@ -173,4 +173,54 @@ to the pool.
 
 To roll back, change `spec.image.ref` to the previous digest. Nodes already
 running that image are left alone. Nodes that were updated go through the
-normal staging and reboot cycle to return to the previous image.
+usual drain and reboot cycle to return to the previous image, in the same
+rollout slots as an update.
+
+How a node returns to the previous image depends on
+`spec.rollout.deployedImagePolicy`. It applies when the desired image is still
+deployed on the node as its rollback entry (see `status.rollback` of the
+`BootcNode`). Images that are booted, staged or not on the node are handled as
+for any update.
+
+| Policy             | What the node does                                  | `/etc`                                              |
+|--------------------|-----------------------------------------------------|-----------------------------------------------------|
+| `Rollback` (default) | `bootc rollback`, then a reboot                   | Restored from the previous deployment               |
+| `Redeploy`         | `bootc switch`, creating a new deployment           | The current `/etc` is merged into the new deployment |
+
+```yaml
+spec:
+  rollout:
+    deployedImagePolicy: Redeploy
+```
+
+Things to know before choosing:
+
+- **`/etc` changes are lost with `Rollback`.** The previous deployment boots
+  again with the `/etc` it had before the update. Anything written to `/etc`
+  since then is gone, for example kubeadm certificate renewals or static pod
+  manifests on control-plane nodes. Use `Redeploy` to keep them. The node
+  events of a rollback mention this.
+- **`Redeploy` needs the ostree backend.** On composefs, `bootc switch` refuses
+  an image that is already deployed, which is why `Rollback` is the default.
+  Nodes that can not redeploy report the `RedeployDeployedImage` feature as
+  missing in `status.bootcFeatures`. They refuse the update, report `Degraded`,
+  and the pool is `Degraded` with reason `RedeployUnsupported` naming them,
+  until the policy is changed to `Rollback`.
+- **Soft reboots apply to rollbacks.** With `AllowSoftReboot`, a rollback with
+  `Rollback` is a soft reboot when possible, like an update. If a rollback was
+  already queued, for example by a daemon that crashed before rebooting, the
+  node does a full reboot.
+- **Only the previous deployment counts.** Pinned and other deployments are not
+  used: the policy only looks at the rollback entry. Other images are staged
+  with `bootc switch`.
+- **The default changed.** Rolling back used to always use `bootc switch`. Pools
+  created before `deployedImagePolicy` existed now behave as `Rollback`. Set
+  `Redeploy` to keep the previous behavior on ostree nodes.
+- **Upgrading the operator.** A daemon that predates the field does not report
+  `RedeployDeployedImage`, so a `Redeploy` pool can briefly show
+  `RedeployUnsupported` until the daemon is updated. Such a daemon simply runs
+  `bootc switch`, which works on ostree.
+
+A node whose booted image is the desired image is idle: the daemon cancels a
+queued rollback (for example, left by an interrupted rollback after the pool was
+reverted) so the next boot stays on the desired image.

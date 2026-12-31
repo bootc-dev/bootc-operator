@@ -36,6 +36,7 @@ func TestBootcNodePoolCRD(t *testing.T) {
 	pool := testutil.NewPool("workers", testImageTaggedRef,
 		testutil.WithWorkerSelector(),
 		testutil.WithRebootPolicy(bootcv1alpha1.RebootPolicyAllowSoftReboot),
+		testutil.WithDeployedImagePolicy(bootcv1alpha1.DeployedImagePolicyStrategyRedeploy),
 		testutil.WithPullSecret(testSecretName, testSecretNS),
 	)
 
@@ -50,8 +51,8 @@ func TestBootcNodePoolCRD(t *testing.T) {
 	})
 
 	// Retrieve and verify spec round-trips. We set all defaulted
-	// fields explicitly (RebootPolicy), so the input and output specs
-	// should match exactly.
+	// fields explicitly (RebootPolicy, DeployedImagePolicy), so the input
+	// and output specs should match exactly.
 	got := &bootcv1alpha1.BootcNodePool{}
 	g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pool), got)).To(Succeed())
 	g.Expect(got.Spec).To(Equal(wantSpec))
@@ -61,9 +62,14 @@ func TestBootcNodeCRD(t *testing.T) {
 	g := NewWithT(t)
 	ctx := context.Background()
 
-	node := testutil.NewBootcNode("worker-1", testImageDigestRefA,
+	node := testutil.NewBootcNode(
+		"worker-1",
+		testImageDigestRefA,
 		testutil.WithBootcNodePullSecret(testSecretName, testSecretNS),
 		testutil.WithBootcNodeRebootPolicy(bootcv1alpha1.RebootPolicyAllowSoftReboot),
+		testutil.WithBootcNodeDeployedImagePolicy(
+			bootcv1alpha1.DeployedImagePolicyStrategyRedeploy,
+		),
 	)
 
 	// Save the spec before Create, which mutates node in-place.
@@ -75,8 +81,9 @@ func TestBootcNodeCRD(t *testing.T) {
 		_ = client.IgnoreNotFound(k8sClient.Delete(ctx, node))
 	})
 
-	// Retrieve and verify spec round-trips. BootcNodeSpec has no
-	// defaulted fields, so the input and output should match exactly.
+	// Retrieve and verify spec round-trips. We set all defaulted
+	// fields explicitly (DeployedImagePolicy), so the input and output
+	// should match exactly.
 	got := &bootcv1alpha1.BootcNode{}
 	g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(node), got)).To(Succeed())
 	g.Expect(got.Spec).To(Equal(wantSpec))
@@ -87,6 +94,11 @@ func TestBootcNodeCRD(t *testing.T) {
 	ts := metav1.NewTime(time.Date(2026, 3, 20, 12, 0, 0, 0, time.UTC))
 	got.Status = bootcv1alpha1.BootcNodeStatus{
 		ObservedGeneration: got.Generation,
+		BootcFeatures: []bootcv1alpha1.BootcFeature{
+			bootcv1alpha1.BootcFeatureDownloadOnly,
+			bootcv1alpha1.BootcFeatureSoftReboot,
+			bootcv1alpha1.BootcFeatureRedeployDeployedImage,
+		},
 		Booted: &bootcv1alpha1.ImageInfo{
 			Image:             testImageDigestRefB,
 			ImageDigest:       testDigestB,
@@ -195,4 +207,61 @@ func TestBootcNodeMinLengthValidation(t *testing.T) {
 		_ = k8sClient.Delete(ctx, node)
 	}
 	g.Expect(err).To(MatchError(apierrors.IsInvalid, "IsInvalid"))
+}
+
+func TestDeployedImagePolicyDefaults(t *testing.T) {
+	g := NewWithT(t)
+	ctx := context.Background()
+
+	pool := testutil.NewPool("default-policy", testImageTaggedRef,
+		testutil.WithWorkerSelector(),
+		testutil.WithPaused(false),
+	)
+	g.Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+	t.Cleanup(func() {
+		_ = client.IgnoreNotFound(k8sClient.Delete(ctx, pool))
+	})
+	g.Expect(pool.Spec.Rollout.DeployedImagePolicy).To(
+		Equal(bootcv1alpha1.DeployedImagePolicyStrategyRollback))
+
+	node := testutil.NewBootcNode("default-policy", testImageDigestRefA)
+	g.Expect(k8sClient.Create(ctx, node)).To(Succeed())
+	t.Cleanup(func() {
+		_ = client.IgnoreNotFound(k8sClient.Delete(ctx, node))
+	})
+	g.Expect(node.Spec.DeployedImagePolicy).To(
+		Equal(bootcv1alpha1.DeployedImagePolicyStrategyRollback))
+}
+
+func TestDeployedImagePolicyEnumValidation(t *testing.T) {
+	ctx := context.Background()
+
+	tests := []struct {
+		name   string
+		object client.Object
+	}{
+		{
+			name: "pool",
+			object: testutil.NewPool("invalid-deployed-policy", testImageTaggedRef,
+				testutil.WithWorkerSelector(),
+				testutil.WithDeployedImagePolicy("Invalid"),
+			),
+		},
+		{
+			name: "node",
+			object: testutil.NewBootcNode("invalid-deployed-policy", testImageDigestRefA,
+				testutil.WithBootcNodeDeployedImagePolicy("Invalid"),
+			),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			t.Cleanup(func() {
+				_ = client.IgnoreNotFound(k8sClient.Delete(ctx, tt.object))
+			})
+			err := k8sClient.Create(ctx, tt.object)
+			g.Expect(err).To(MatchError(apierrors.IsInvalid, "IsInvalid"))
+		})
+	}
 }

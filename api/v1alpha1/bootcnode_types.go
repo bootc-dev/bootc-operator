@@ -63,7 +63,7 @@ const (
 
 // BootcFeature is an optional bootc capability the daemon detected on the
 // host.
-// +kubebuilder:validation:Enum=DownloadOnly;SoftReboot
+// +kubebuilder:validation:Enum=DownloadOnly;SoftReboot;RedeployDeployedImage
 type BootcFeature string
 
 const (
@@ -75,6 +75,11 @@ const (
 	// BootcFeatureSoftReboot means bootc can apply a downloaded update
 	// with a soft reboot.
 	BootcFeatureSoftReboot BootcFeature = "SoftReboot"
+
+	// BootcFeatureRedeployDeployedImage means bootc can switch to an
+	// image that is already deployed on the host. The composefs backend
+	// refuses it, so the feature is reported for the ostree backend only.
+	BootcFeatureRedeployDeployedImage BootcFeature = "RedeployDeployedImage"
 )
 
 // ImageInfo describes an OS image in a boot slot. Used for the booted,
@@ -146,6 +151,14 @@ type BootcNodeSpec struct {
 	// updates. Copied from the owning pool's disruption.rebootPolicy.
 	// +optional
 	RebootPolicy RebootPolicy `json:"rebootPolicy,omitempty"`
+
+	// deployedImagePolicy defines how the node reaches desiredImage
+	// when it is still deployed as the rollback entry. Copied from the
+	// owning pool's rollout.deployedImagePolicy. An empty value is
+	// treated as "Rollback".
+	// +optional
+	// +kubebuilder:default=Rollback
+	DeployedImagePolicy DeployedImagePolicyStrategy `json:"deployedImagePolicy,omitempty"`
 }
 
 // BootcNodeStatus defines the observed state of a BootcNode.
@@ -170,7 +183,7 @@ type BootcNodeStatus struct {
 	// also check status.observedGeneration and the Degraded condition.
 	// +optional
 	// +listType=set
-	// +kubebuilder:validation:MaxItems=2
+	// +kubebuilder:validation:MaxItems=3
 	BootcFeatures []BootcFeature `json:"bootcFeatures,omitempty"`
 
 	// booted describes the currently booted OS image.

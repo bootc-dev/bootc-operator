@@ -161,6 +161,27 @@ spec:
                 description: rollout controls how updates are rolled out across pool
                   nodes.
                 properties:
+                  deployedImagePolicy:
+                    default: Rollback
+                    description: |-
+                      deployedImagePolicy defines how a node reaches the desired image
+                      when it is still deployed on the node as the rollback entry (e.g.
+                      when rolling back an update). It does not apply to images that
+                      are booted, staged, or not on the node.
+                      "Rollback" boots the previous deployment again with bootc
+                      rollback. /etc is restored from that deployment, so changes made
+                      to /etc since the update are lost.
+                      "Redeploy" creates a new deployment with bootc switch and merges
+                      the current /etc into it. It requires bootc support on every node
+                      of the pool (see BootcNode status.bootcFeatures; composefs hosts
+                      lack it). Nodes without it refuse the update and the pool is
+                      Degraded with reason RedeployUnsupported until the policy is
+                      changed.
+                      Defaults to "Rollback".
+                    enum:
+                    - Rollback
+                    - Redeploy
+                    type: string
                   drainTimeoutSeconds:
                     description: |-
                       drainTimeoutSeconds is the maximum time in seconds to wait for a

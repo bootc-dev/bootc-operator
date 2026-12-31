@@ -268,6 +268,54 @@ func TestMembershipSyncsRebootPolicy(t *testing.T) {
 	}).Should(Equal(bootcv1alpha1.RebootPolicyRebootOnly))
 }
 
+// TestMembershipSyncsDeployedImagePolicy verifies the pool's deployed image
+// policy is copied to the BootcNode, defaulting to Rollback when the pool has
+// no rollout section, and that later pool changes propagate.
+func TestMembershipSyncsDeployedImagePolicy(t *testing.T) {
+	g := NewWithT(t)
+	g.SetDefaultEventuallyTimeout(pollTimeout)
+	g.SetDefaultEventuallyPollingInterval(pollInterval)
+	ctx := context.Background()
+
+	node := testutil.NewK8sNode("mem-deployed-1", testutil.WorkerLabels())
+	g.Expect(k8sClient.Create(ctx, node)).To(Succeed())
+	t.Cleanup(func() {
+		_ = k8sClient.Delete(ctx, node)
+	})
+
+	// No rollout section: the CRD default does not apply.
+	pool := testutil.NewPool("mem-deployed-pool", testImageDigestRefA,
+		testutil.WithWorkerSelector(),
+	)
+	g.Expect(k8sClient.Create(ctx, pool)).To(Succeed())
+	t.Cleanup(func() {
+		_ = k8sClient.Delete(ctx, pool)
+	})
+	g.Expect(pool.Spec.Rollout).To(BeNil())
+
+	nodePolicy := func() (bootcv1alpha1.DeployedImagePolicyStrategy, error) {
+		var bn bootcv1alpha1.BootcNode
+		err := k8sClient.Get(ctx, client.ObjectKeyFromObject(node), &bn)
+		return bn.Spec.DeployedImagePolicy, err
+	}
+	setPoolRollout := func(rollout *bootcv1alpha1.RolloutSpec) {
+		var freshPool bootcv1alpha1.BootcNodePool
+		g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(pool), &freshPool)).To(Succeed())
+		freshPool.Spec.Rollout = rollout
+		g.Expect(k8sClient.Update(ctx, &freshPool)).To(Succeed())
+	}
+
+	g.Eventually(nodePolicy).Should(Equal(bootcv1alpha1.DeployedImagePolicyStrategyRollback))
+
+	setPoolRollout(&bootcv1alpha1.RolloutSpec{
+		DeployedImagePolicy: bootcv1alpha1.DeployedImagePolicyStrategyRedeploy,
+	})
+	g.Eventually(nodePolicy).Should(Equal(bootcv1alpha1.DeployedImagePolicyStrategyRedeploy))
+
+	setPoolRollout(nil)
+	g.Eventually(nodePolicy).Should(Equal(bootcv1alpha1.DeployedImagePolicyStrategyRollback))
+}
+
 // TestPoolDeletionRemovesManagedLabel verifies that when a BootcNodePool is
 // deleted, the controller removes the bootc.dev/managed label from all member
 // nodes and deletes all owned BootcNode objects. It also verifies that
