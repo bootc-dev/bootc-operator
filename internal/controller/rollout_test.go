@@ -432,6 +432,170 @@ func TestApplyRebootTimeouts(t *testing.T) {
 	})
 }
 
+func TestResolveProgressTimeout(t *testing.T) {
+	g := NewWithT(t)
+
+	poolNoField := testutil.NewPool("p", testImageDigestRefA, testutil.WithWorkerSelector())
+	g.Expect(resolveProgressTimeout(poolNoField)).To(Equal(time.Duration(0)))
+
+	pool := testutil.NewPool("p", testImageDigestRefA,
+		testutil.WithWorkerSelector(),
+		testutil.WithProgressTimeoutSeconds(600),
+	)
+	g.Expect(resolveProgressTimeout(pool)).To(Equal(10 * time.Minute))
+}
+
+func TestApplyStuckNodeTimeouts(t *testing.T) {
+	const desiredImage = testImageDigestRefA
+	now := time.Now()
+
+	requested := func(at time.Time) testutil.BootcNodeOption {
+		return testutil.WithBootcNodeAnnotation(
+			bootcv1alpha1.AnnotationProgressRequest,
+			at.UTC().Format(time.RFC3339),
+		)
+	}
+
+	pendingNode := func(name string, at time.Time) *bootcv1alpha1.BootcNode {
+		return testutil.NewBootcNode(
+			name, desiredImage,
+			testutil.WithBootcNodeBootedDigest(testDigestB),
+			testutil.WithBootcNodeConditionAt(
+				bootcv1alpha1.NodeIdle,
+				metav1.ConditionTrue,
+				bootcv1alpha1.NodeReasonIdle,
+				now.Add(-1*time.Hour),
+			),
+			requested(at),
+		)
+	}
+
+	stagedNode := func(name string, opts ...testutil.BootcNodeOption) *bootcv1alpha1.BootcNode {
+		all := append([]testutil.BootcNodeOption{
+			testutil.WithBootcNodeBootedDigest(testDigestB),
+			testutil.WithBootcNodeConditionAt(
+				bootcv1alpha1.NodeIdle,
+				metav1.ConditionFalse,
+				bootcv1alpha1.NodeReasonStaged,
+				now.Add(-1*time.Hour),
+			),
+		}, opts...)
+		return testutil.NewBootcNode(name, desiredImage, all...)
+	}
+
+	t.Run("pending node that ignored the request is degraded", func(t *testing.T) {
+		g := NewWithT(t)
+
+		expired := pendingNode("expired", now.Add(-11*time.Minute))
+		fresh := pendingNode("fresh", now.Add(-4*time.Minute))
+		rs := &rolloutState{pending: []*bootcv1alpha1.BootcNode{expired, fresh}}
+
+		requeue := applyStuckNodeTimeouts(rs, 10*time.Minute, now)
+
+		g.Expect(rs.degraded).To(HaveLen(1))
+		g.Expect(rs.degraded[0].Name).To(Equal("expired"))
+		g.Expect(rs.stuckNodes).To(HaveLen(1))
+		g.Expect(rs.stuckNodes[0].Name).To(Equal("expired"))
+		g.Expect(rs.pending).To(HaveLen(1))
+		g.Expect(rs.pending[0].Name).To(Equal("fresh"))
+		// fresh was requested 4m ago with a 10m timeout → 6m remaining.
+		// The annotation stores RFC3339 second precision, so allow for
+		// rounding.
+		g.Expect(requeue).To(BeNumerically("~", 6*time.Minute, 2*time.Second))
+	})
+
+	t.Run("pending node without a recorded request is left alone", func(t *testing.T) {
+		g := NewWithT(t)
+
+		node := testutil.NewBootcNode(
+			"n", desiredImage,
+			testutil.WithBootcNodeBootedDigest(testDigestB),
+			testutil.WithBootcNodeConditionAt(
+				bootcv1alpha1.NodeIdle,
+				metav1.ConditionTrue,
+				bootcv1alpha1.NodeReasonIdle,
+				now.Add(-1*time.Hour),
+			),
+		)
+		rs := &rolloutState{pending: []*bootcv1alpha1.BootcNode{node}}
+
+		requeue := applyStuckNodeTimeouts(rs, 10*time.Minute, now)
+
+		g.Expect(rs.degraded).To(BeEmpty())
+		g.Expect(rs.pending).To(HaveLen(1))
+		g.Expect(requeue).To(Equal(time.Duration(0)))
+	})
+
+	t.Run("staged node with approved reboot that never started is degraded", func(t *testing.T) {
+		g := NewWithT(t)
+
+		node := stagedNode("approved",
+			testutil.WithBootcNodeDesiredImageState(bootcv1alpha1.DesiredImageStateBooted),
+			testutil.WithBootcNodeStagedDigest(testDigestA),
+			testutil.WithBootcNodeAnnotation(bootcv1alpha1.AnnotationInRebootSlot, ""),
+			requested(now.Add(-11*time.Minute)),
+		)
+		rs := &rolloutState{staged: []*bootcv1alpha1.BootcNode{node}}
+
+		requeue := applyStuckNodeTimeouts(rs, 10*time.Minute, now)
+
+		g.Expect(rs.degraded).To(HaveLen(1))
+		g.Expect(rs.stuckNodes[0].Name).To(Equal("approved"))
+		g.Expect(rs.staged).To(BeEmpty())
+		g.Expect(requeue).To(Equal(time.Duration(0)))
+	})
+
+	t.Run("staged node waiting for a slot is not stuck", func(t *testing.T) {
+		g := NewWithT(t)
+
+		// The staged image matches the desired image and no reboot
+		// approval: the node is waiting for the controller, not the
+		// daemon.
+		node := stagedNode("waiting",
+			testutil.WithBootcNodeStagedDigest(testDigestA),
+			requested(now.Add(-1*time.Hour)),
+		)
+		rs := &rolloutState{staged: []*bootcv1alpha1.BootcNode{node}}
+
+		requeue := applyStuckNodeTimeouts(rs, 10*time.Minute, now)
+
+		g.Expect(rs.degraded).To(BeEmpty())
+		g.Expect(rs.staged).To(HaveLen(1))
+		g.Expect(requeue).To(Equal(time.Duration(0)))
+	})
+
+	t.Run("staged node with revoked approval and mismatched image is degraded", func(t *testing.T) {
+		g := NewWithT(t)
+
+		// The pool image changed: the staged image no longer matches and
+		// the approval was revoked. The daemon should re-stage but
+		// never did.
+		node := stagedNode("revoked",
+			testutil.WithBootcNodeStagedDigest(testDigestB),
+			requested(now.Add(-11*time.Minute)),
+		)
+		rs := &rolloutState{staged: []*bootcv1alpha1.BootcNode{node}}
+
+		applyStuckNodeTimeouts(rs, 10*time.Minute, now)
+
+		g.Expect(rs.degraded).To(HaveLen(1))
+		g.Expect(rs.stuckNodes[0].Name).To(Equal("revoked"))
+	})
+
+	t.Run("disabled timeout is a no-op", func(t *testing.T) {
+		g := NewWithT(t)
+
+		node := pendingNode("n", now.Add(-1*time.Hour))
+		rs := &rolloutState{pending: []*bootcv1alpha1.BootcNode{node}}
+
+		requeue := applyStuckNodeTimeouts(rs, 0, now)
+
+		g.Expect(rs.degraded).To(BeEmpty())
+		g.Expect(rs.pending).To(HaveLen(1))
+		g.Expect(requeue).To(Equal(time.Duration(0)))
+	})
+}
+
 func TestFindUnhealthySlots(t *testing.T) {
 	const (
 		desiredImage = testImageDigestRefA
@@ -471,6 +635,22 @@ func TestFindUnhealthySlots(t *testing.T) {
 		got := findUnhealthySlots(rs, targetDigest)
 
 		g.Expect(got).To(ConsistOf(unhealthySlot{name: "timed-out", reason: "RebootTimeout"}))
+	})
+
+	t.Run("stuck node counts regardless of digest", func(t *testing.T) {
+		g := NewWithT(t)
+		// A stuck node holds a slot on the old digest (it never started
+		// the approved reboot); it must still count toward the halt
+		// threshold.
+		stuck := slottedNode("stuck", oldDigest)
+		rs := &rolloutState{
+			degraded:   []*bootcv1alpha1.BootcNode{stuck},
+			stuckNodes: []*bootcv1alpha1.BootcNode{stuck},
+		}
+
+		got := findUnhealthySlots(rs, targetDigest)
+
+		g.Expect(got).To(ConsistOf(unhealthySlot{name: "stuck", reason: "Stuck"}))
 	})
 
 	t.Run("upToDate node still in a slot is NotReady", func(t *testing.T) {

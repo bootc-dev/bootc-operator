@@ -53,6 +53,14 @@ type rolloutState struct {
 	// recognize them by digest and relies on this list instead.
 	rebootTimedOutNodes []*bootcv1alpha1.BootcNode
 
+	// stuckNodes are the subset of degraded nodes that got there by
+	// exceeding the progress timeout while pending or staged (as opposed
+	// to a daemon-reported error or a reboot timeout). Stuck slot holders
+	// boot the old digest (or have no status at all), so
+	// findUnhealthySlots can't recognize them by digest and relies on this
+	// list instead.
+	stuckNodes []*bootcv1alpha1.BootcNode
+
 	// BootcNodes with the in-reboot-slot annotation
 	occupiedSlots int
 
@@ -98,6 +106,11 @@ func (r *BootcNodePoolReconciler) driveRollout(
 	// at the pool level. requeueAfter drives the timeout to fire without
 	// any further Node event.
 	rs.requeueAfter = applyRebootTimeouts(rs, resolveRebootTimeout(pool), time.Now())
+
+	// Likewise, detect pending and staged nodes that have not acted on the
+	// controller's last request within the progress timeout (e.g. the
+	// daemon is down or wedged) and reclassify them as degraded.
+	rs.setRequeueAfter(applyStuckNodeTimeouts(rs, resolveProgressTimeout(pool), time.Now()))
 
 	// Flag degraded nodes at the pool level.
 	if len(rs.degraded) > 0 {
@@ -768,6 +781,13 @@ func (r *BootcNodePoolReconciler) collectDrainResults(
 		log.Info("Drain completed, setting desiredImageState to Booted", "node", nodeName)
 		modified := bn.DeepCopy()
 		modified.Spec.DesiredImageState = bootcv1alpha1.DesiredImageStateBooted
+		// Record when the reboot approval was issued so the pool progress
+		// timeout can detect a daemon that never acts on it.
+		metav1.SetMetaDataAnnotation(
+			&modified.ObjectMeta,
+			bootcv1alpha1.AnnotationProgressRequest,
+			time.Now().UTC().Format(time.RFC3339),
+		)
 		if err := r.Patch(ctx, modified, client.MergeFrom(bn)); err != nil {
 			// The drain result was already consumed, so on retry a
 			// redundant drain will run (completing instantly).
@@ -867,6 +887,14 @@ func findUnhealthySlots(rs *rolloutState, targetDigest string) []unhealthySlot {
 	for _, bn := range rs.rebootTimedOutNodes {
 		if metav1.HasAnnotation(bn.ObjectMeta, bootcv1alpha1.AnnotationInRebootSlot) {
 			result = append(result, unhealthySlot{name: bn.Name, reason: "RebootTimeout"})
+		}
+	}
+	// Stuck nodes found by the progress timeout also boot the old digest
+	// (they never started the approved reboot), so the digest check above
+	// skips them for the same reason.
+	for _, bn := range rs.stuckNodes {
+		if metav1.HasAnnotation(bn.ObjectMeta, bootcv1alpha1.AnnotationInRebootSlot) {
+			result = append(result, unhealthySlot{name: bn.Name, reason: "Stuck"})
 		}
 	}
 	return result
@@ -1044,6 +1072,131 @@ func applyRebootTimeouts(rs *rolloutState, timeout time.Duration, now time.Time)
 	return requeue
 }
 
+// resolveProgressTimeout returns the configured node progress timeout, or
+// 0 if the timeout is disabled (unset).
+func resolveProgressTimeout(pool *bootcv1alpha1.BootcNodePool) time.Duration {
+	if pool.Spec.Rollout == nil || pool.Spec.Rollout.ProgressTimeoutSeconds == nil {
+		return 0
+	}
+	return time.Duration(*pool.Spec.Rollout.ProgressTimeoutSeconds) * time.Second
+}
+
+// progressRequestTime returns the time the controller last issued a spec
+// request it waits for the daemon to act on, as recorded by the
+// progress-request annotation. ok is false when the annotation is absent
+// or malformed.
+func progressRequestTime(bn *bootcv1alpha1.BootcNode) (t time.Time, ok bool) {
+	v, found := bn.Annotations[bootcv1alpha1.AnnotationProgressRequest]
+	if !found {
+		return time.Time{}, false
+	}
+	t, err := time.Parse(time.RFC3339, v)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return t, true
+}
+
+// imageInfoMatchesRef reports whether info matches the digest of ref.
+// ref must be a digested reference; parse failures and a nil info never
+// match.
+func imageInfoMatchesRef(ref string, info *bootcv1alpha1.ImageInfo) bool {
+	if info == nil {
+		return false
+	}
+	parsed, err := parseImageRef(ref)
+	if err != nil {
+		return false
+	}
+	digested, ok := parsed.(reference.Digested)
+	if !ok {
+		return false
+	}
+	return image.InfoMatchesDigest(info, digested.Digest().String())
+}
+
+// stagedAwaitingAction reports whether a staged node should already be
+// acting on a controller request:
+//   - a reboot was approved (desiredImageState=Booted) but the daemon
+//     never moved past Staged to start it, or
+//   - the staged image no longer matches the desired image (the approval
+//     was revoked by an image change), so the daemon should re-stage.
+//
+// Staged nodes that match the desired image and have not been approved
+// are legitimately waiting for a reboot slot; they are not awaiting
+// daemon action.
+func stagedAwaitingAction(bn *bootcv1alpha1.BootcNode) bool {
+	if bn.Spec.DesiredImageState == bootcv1alpha1.DesiredImageStateBooted {
+		return true
+	}
+	return !imageInfoMatchesRef(bn.Spec.DesiredImage, bn.Status.Staged)
+}
+
+// applyStuckNodeTimeouts moves pending and staged nodes that have not
+// acted on the controller's last request within the progress timeout out
+// of their buckets and into rs.degraded, so the pool reports them as
+// degraded (the daemon may be down or wedged). Slot-holding stuck nodes
+// are also recorded in rs.stuckNodes for findUnhealthySlots, which cannot
+// recognize them by digest. It returns the duration after which the pool
+// should be requeued to re-evaluate the soonest not-yet-stuck node, or 0
+// if the timeout is disabled or no awaited requests remain.
+func applyStuckNodeTimeouts(rs *rolloutState, timeout time.Duration, now time.Time) time.Duration {
+	if timeout <= 0 {
+		return 0
+	}
+
+	var requeue time.Duration
+
+	// Pending nodes: the daemon should be staging the desired image but
+	// reports Idle (or nothing at all). Nodes without a recorded request
+	// have no clock to check and are left alone.
+	remainingPending := rs.pending[:0]
+	for _, bn := range rs.pending {
+		requestedAt, ok := progressRequestTime(bn)
+		if !ok {
+			remainingPending = append(remainingPending, bn)
+			continue
+		}
+		if elapsed := now.Sub(requestedAt); elapsed > timeout {
+			rs.degraded = append(rs.degraded, bn)
+			rs.stuckNodes = append(rs.stuckNodes, bn)
+			continue
+		} else if left := timeout - elapsed; left > 0 && (requeue == 0 || left < requeue) {
+			requeue = left
+		}
+		remainingPending = append(remainingPending, bn)
+	}
+	rs.pending = remainingPending
+
+	// Staged nodes: only those awaiting daemon action (an approved reboot
+	// that never started, or a revoked approval that should be re-staged)
+	// are checked; the rest are waiting for a reboot slot, which the
+	// controller controls.
+	remainingStaged := rs.staged[:0]
+	for _, bn := range rs.staged {
+		if !stagedAwaitingAction(bn) {
+			remainingStaged = append(remainingStaged, bn)
+			continue
+		}
+		requestedAt, ok := progressRequestTime(bn)
+		if !ok {
+			remainingStaged = append(remainingStaged, bn)
+			continue
+		}
+		if elapsed := now.Sub(requestedAt); elapsed > timeout {
+			rs.degraded = append(rs.degraded, bn)
+			rs.stuckNodes = append(rs.stuckNodes, bn)
+			continue
+		} else if left := timeout - elapsed; left > 0 && (requeue == 0 || left < requeue) {
+			requeue = left
+		}
+		remainingStaged = append(remainingStaged, bn)
+	}
+	rs.staged = remainingStaged
+
+	return requeue
+}
+
 // classifyNode determines the effective state of a BootcNode.
 func classifyNode(bn *bootcv1alpha1.BootcNode) (nodeState, error) {
 	// Check Degraded first — takes priority over activity state.
@@ -1054,9 +1207,9 @@ func classifyNode(bn *bootcv1alpha1.BootcNode) (nodeState, error) {
 	if bn.Status.Booted == nil {
 		// The only way this can happen really is on a brand new
 		// BootcNode and the daemon is still being provisioned. It
-		// should resolve in a future reconciliation (though ideally
-		// eventually we can handle 'stuck' states like this... see
-		// related comment below).
+		// should resolve in a future reconciliation. Nodes that linger
+		// here too long can be surfaced by the pool progress timeout
+		// (progressTimeoutSeconds).
 		return nodeStatePending, nil
 	}
 
@@ -1098,8 +1251,9 @@ func classifyNode(bn *bootcv1alpha1.BootcNode) (nodeState, error) {
 	// has an unrecognized Idle reason. This likely means we're racing with
 	// the daemon reconciliation (it hasn't reacted to the spec change
 	// yet), or something more broken is happening (e.g. daemon not running
-	// at all). For now we don't try to detect 'stuck' nodes, but may in
-	// the future. It'll still show up as holding up the pool's
-	// `deployedDigest` field and the updatingCount stat.
+	// at all). Nodes that linger here too long are reclassified as
+	// degraded by the pool progress timeout (progressTimeoutSeconds) and
+	// hold up the pool's `deployedDigest` field and the updatingCount
+	// stat until then.
 	return nodeStatePending, nil
 }

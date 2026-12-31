@@ -21,6 +21,16 @@ const (
 	// controller restarts.
 	AnnotationInRebootSlot = "bootc.dev/in-reboot-slot"
 
+	// AnnotationProgressRequest records when the controller last issued a
+	// spec request it waits for the daemon to act on: a desiredImage
+	// change (the daemon should start staging) or a reboot approval via
+	// desiredImageState=Booted (the daemon should start the reboot). The
+	// pool progress timeout (rollout.progressTimeoutSeconds) uses it to
+	// detect nodes that stop making progress. It is bookkeeping for the
+	// progress timeout only and is never used to drive reconciliation on
+	// its own.
+	AnnotationProgressRequest = "bootc.dev/progress-request"
+
 	// AnnotationWasCordoned is set on a BootcNode to record whether
 	// the K8s Node was already cordoned before the controller cordoned
 	// it for a reboot. Used to restore prior cordon state after update.

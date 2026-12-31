@@ -867,6 +867,13 @@ func (r *BootcNodePoolReconciler) syncBootcNodeSpec(
 		// desiredImage changed; reset desired state to Staged to revoke any
 		// pending reboot approval
 		modified.Spec.DesiredImageState = bootcv1alpha1.DesiredImageStateStaged
+		// Record when the request was issued so the pool progress timeout
+		// can detect a daemon that never acts on it.
+		metav1.SetMetaDataAnnotation(
+			&modified.ObjectMeta,
+			bootcv1alpha1.AnnotationProgressRequest,
+			time.Now().UTC().Format(time.RFC3339),
+		)
 		needPatch = true
 	}
 
@@ -923,6 +930,14 @@ func (r *BootcNodePoolReconciler) createBootcNode(
 			DesiredImageState: bootcv1alpha1.DesiredImageStateStaged,
 		},
 	}
+
+	// Record when the staging request was issued so the pool progress
+	// timeout can detect a daemon that never acts on it.
+	metav1.SetMetaDataAnnotation(
+		&bn.ObjectMeta,
+		bootcv1alpha1.AnnotationProgressRequest,
+		time.Now().UTC().Format(time.RFC3339),
+	)
 
 	// Copy pull secret ref from pool if set.
 	if pool.Spec.PullSecretRef != nil {
