@@ -1,6 +1,6 @@
 module github.com/bootc-dev/bootc-operator
 
-go 1.27.0
+go 1.27.5
 
 require (
 	github.com/aws/aws-sdk-go-v2 v1.51.4
